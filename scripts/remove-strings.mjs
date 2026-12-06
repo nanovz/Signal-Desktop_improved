@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // @ts-check
 import { styleText } from 'node:util';
-import { execa } from 'execa';
+import spawn from 'nano-spawn';
 import fs from 'node:fs/promises';
 import pLimit from 'p-limit';
 import path from 'node:path';
@@ -47,7 +47,7 @@ await Promise.all(
       // - `<I18n id="key"/>`
 
       try {
-        const result = await execa(
+        const result = await spawn(
           'git',
           // prettier-ignore
           [
@@ -69,8 +69,8 @@ await Promise.all(
 
         // Match found
         console.error(
-            styleText(
-              'red',
+          styleText(
+            'red',
             `ERROR: String is still used: "${key}", deleted on ${match[1]}`
           )
         );
@@ -80,10 +80,10 @@ await Promise.all(
       } catch (error) {
         if (error.exitCode === 1) {
           console.log(
-              styleText(
-                'dim',
-                `Removing string: "${key}", deleted on ${match[1]}`
-              )
+            styleText(
+              'dim',
+              `Removing string: "${key}", deleted on ${match[1]}`
+            )
           );
           delete messages[key];
         } else {

@@ -1,13 +1,14 @@
 // Copyright 2026 Signal Messenger, LLC
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { FC, MouseEvent, ReactNode, Ref } from 'react';
-import { memo, useCallback } from 'react';
+import { memo, useCallback, useId } from 'react';
 import { AxoSymbol } from './AxoSymbol.dom.tsx';
 import { tw } from './tw.dom.tsx';
 import { FlexWrapDetector } from './_internal/FlexWrapDetector.dom.tsx';
 import { variants } from './_internal/variants.dom.tsx';
 import { useAxoIntl } from './_internal/AxoIntl.dom.tsx';
-import { SpinnerV2 } from '../components/SpinnerV2.dom.tsx';
+import { forwardExtraPropsForRadix } from './_internal/props.dom.tsx';
+import { AxoBaseSpinner } from './status/_AxoBaseSpinner.dom.tsx';
 
 /**
  * An icon-button + text displayed as a stack, and can be placed in a row.
@@ -38,7 +39,7 @@ export namespace AxoStackedButton {
     /**
      * Icon to display inside the button.
      */
-    symbol: AxoSymbol.IconName;
+    symbol: AxoSymbol.Name;
     /**
      * Label to display below the button
      */
@@ -74,6 +75,7 @@ export namespace AxoStackedButton {
       ...rest
     } = props;
     const intl = useAxoIntl();
+    const pendingId = useId();
 
     const handleClick = useCallback(
       (event: MouseEvent<HTMLButtonElement>) => {
@@ -98,12 +100,13 @@ export namespace AxoStackedButton {
           className={tw(
             'group relative',
             'inline-flex max-w-full flex-col items-center-safe justify-center-safe gap-1.5',
-            'outline-none'
+            'focus-visible:outline-none'
           )}
           aria-disabled={(pending || disabled) ?? undefined}
-          aria-label={pending ? intl.get('AxoButton.Pending') : undefined}
+          aria-busy={pending ?? undefined}
+          aria-describedby={pending ? pendingId : undefined}
           onClick={handleClick}
-          {...rest}
+          {...forwardExtraPropsForRadix(rest)}
         >
           <span
             className={tw(
@@ -112,7 +115,7 @@ export namespace AxoStackedButton {
               'rounded-full bg-primary',
               !(disabled || pending) && 'group-active:bg-primary-pressed',
               disabled || discouraged ? 'text-disabled' : 'text-primary',
-              'keyboard-mode:group-focus:axo-focus-ring',
+              'group-focus-visible:axo-focus-ring',
               'forced-colors:border forced-colors:border-[ButtonBorder] forced-colors:bg-[ButtonFace]',
               disabled || discouraged
                 ? 'forced-colors:text-[GrayText]'
@@ -137,6 +140,12 @@ export namespace AxoStackedButton {
             {label}
           </span>
         </button>
+        {pending && (
+          // Describes the button without replacing its visible label
+          <span id={pendingId} className={tw('sr-only')}>
+            {intl.get('AxoButton.Pending')}
+          </span>
+        )}
       </span>
     );
   });
@@ -164,7 +173,7 @@ export namespace AxoStackedButton {
    */
   export const Row: FC<RowProps> = memo(props => {
     return (
-      <FlexWrapDetector>
+      <FlexWrapDetector.Root>
         <div
           className={tw(
             // Position items
@@ -181,7 +190,7 @@ export namespace AxoStackedButton {
         >
           {props.children}
         </div>
-      </FlexWrapDetector>
+      </FlexWrapDetector.Root>
     );
   });
 
@@ -195,12 +204,17 @@ export namespace AxoStackedButton {
   /** @internal */
   const Spinner: FC = memo(() => {
     return (
-      <span className={tw('absolute inset-0 flex items-center justify-center')}>
-        <SpinnerV2
-          size={20}
-          strokeWidth={2}
-          variant="axo-button-spinner-secondary"
+      // The pending state is announced with `aria-describedby` instead
+      <span
+        aria-hidden
+        className={tw('absolute inset-0 flex items-center justify-center')}
+      >
+        <AxoBaseSpinner.Root
+          size={18}
+          weight="regular"
+          variant="default"
           value="indeterminate"
+          track={false}
         />
       </span>
     );

@@ -9,14 +9,13 @@ import lodash from 'lodash';
 import { linkify, SUPPORTED_PROTOCOLS } from './Linkify.dom.tsx';
 import type {
   BodyRangesForDisplayType,
+  DisplayBodyRangeType,
   DisplayNode,
   HydratedBodyRangeMention,
-  RangeNode,
 } from '../../types/BodyRange.std.ts';
 import {
   BodyRange,
-  insertRange,
-  collapseRangeTree,
+  collapseRangesToDisplayNodes,
   groupContiguousSpoilers,
 } from '../../types/BodyRange.std.ts';
 import { AtMention } from './AtMention.dom.tsx';
@@ -38,6 +37,22 @@ export enum RenderLocation {
   StoryViewer = 'StoryViewer',
   Timeline = 'Timeline',
 }
+
+const RenderLocationClassNames: Record<RenderLocation, string> = {
+  [RenderLocation.ConversationList]:
+    'MessageTextRenderer__formatting--spoiler-ConversationList',
+  [RenderLocation.Quote]: 'MessageTextRenderer__formatting--spoiler-Quote',
+  [RenderLocation.MediaEditor]:
+    'MessageTextRenderer__formatting--spoiler-MediaEditor',
+  [RenderLocation.PinnedMessagesBar]:
+    'MessageTextRenderer__formatting--spoiler-PinnedMessagesBar',
+  [RenderLocation.SearchResult]:
+    'MessageTextRenderer__formatting--spoiler-SearchResult',
+  [RenderLocation.StoryViewer]:
+    'MessageTextRenderer__formatting--spoiler-StoryViewer',
+  [RenderLocation.Timeline]:
+    'MessageTextRenderer__formatting--spoiler-Timeline',
+};
 
 type Props = {
   bodyRanges: BodyRangesForDisplayType;
@@ -72,41 +87,32 @@ export function MessageTextRenderer({
   const finalNodes = useMemo(() => {
     const links = disableLinks
       ? []
-      : extractLinks(messageText, originalMessageText);
+      : extractLinks(originalMessageText, textLength);
 
     // We need mentions to come last; they can't have children for proper rendering
     const sortedRanges = sortBy(bodyRanges, range =>
       BodyRange.isMention(range) ? 1 : 0
     );
 
-    // Create range tree, dropping bodyRanges that don't apply. Read More means truncated
-    //   strings.
+    // Prepare ranges (assign spoiler ids, drop ones that don't apply
     let spoilerCount = 0;
-    const tree = sortedRanges.reduce<ReadonlyArray<RangeNode>>(
-      (acc, range) => {
-        if (
-          BodyRange.isFormatting(range) &&
-          range.style === BodyRange.Style.SPOILER
-        ) {
-          spoilerCount += 1;
-          return insertRange(
-            {
-              ...range,
-              spoilerId: spoilerCount,
-            },
-            acc
-          );
-        }
-        if (range.start < textLength) {
-          return insertRange(range, acc);
-        }
-        return acc;
-      },
-      links.map(b => ({ ...b, ranges: [] }))
-    );
+    const preparedRanges: Array<DisplayBodyRangeType> = [];
+    for (const range of sortedRanges) {
+      if (
+        BodyRange.isFormatting(range) &&
+        range.style === BodyRange.Style.SPOILER
+      ) {
+        spoilerCount += 1;
+        preparedRanges.push({ ...range, spoilerId: spoilerCount });
+      } else if (range.start < textLength) {
+        preparedRanges.push(range);
+      }
+    }
 
-    // Turn tree into flat list for proper spoiler rendering
-    const nodes = collapseRangeTree({ tree, text: messageText });
+    const nodes = collapseRangesToDisplayNodes(messageText, [
+      ...links,
+      ...preparedRanges,
+    ]);
 
     // Group all contigusous spoilers to create one parent spoiler element in the DOM
     return groupContiguousSpoilers(nodes);
@@ -177,10 +183,7 @@ function renderNode({
 
     if (!isSpoilerHidden) {
       return (
-        <span
-          key={key}
-          className="MessageTextRenderer__formatting--spoiler--revealed"
-        >
+        <span key={key} data-spoiler>
           {content}
         </span>
       );
@@ -190,16 +193,18 @@ function renderNode({
       // oxlint-disable-next-line jsx_a11y/no-static-element-interactions
       <span
         key={key}
+        data-spoiler
         tabIndex={disableLinks ? undefined : 0}
         role={disableLinks ? undefined : 'button'}
         aria-label={i18n('icu:MessageTextRenderer--spoiler--label')}
         aria-expanded={false}
         className={classNames(
           'MessageTextRenderer__formatting--spoiler',
-          `MessageTextRenderer__formatting--spoiler-${renderLocation}`,
-          direction
-            ? `MessageTextRenderer__formatting--spoiler-${renderLocation}--${direction}`
-            : null,
+          RenderLocationClassNames[renderLocation],
+          direction === 'incoming' &&
+            'MessageTextRenderer__formatting--spoiler-incoming',
+          direction === 'outgoing' &&
+            'MessageTextRenderer__formatting--spoiler-outgoing',
           disableLinks
             ? 'MessageTextRenderer__formatting--spoiler--noninteractive'
             : null
@@ -280,6 +285,7 @@ function renderNode({
         href={node.url}
         target="_blank"
         rel="noreferrer"
+        data-monospace={node.isMonospace ? true : undefined}
       >
         {content}
       </a>
@@ -287,7 +293,11 @@ function renderNode({
   }
 
   return (
-    <span key={key} className={formattingClasses}>
+    <span
+      key={key}
+      className={formattingClasses}
+      data-monospace={node.isMonospace ? true : undefined}
+    >
       {content}
     </span>
   );
@@ -435,35 +445,23 @@ function renderText({
   );
 }
 
-function extractLinks(
-  messageText: string,
-  // Full, untruncated message text
-  originalMessageText: string
+/** @testexport */
+export function extractLinks(
+  originalMessageText: string,
+  displayedTextLength: number
 ): ReadonlyArray<BodyRange<{ url: string }>> {
   // to support emojis immediately before links
   // we replace emojis with a space for each byte
-  const matches = linkify.match(
-    Emoji.replaceEmojiWithSpaces(originalMessageText)
-  );
+  const matches = linkify
+    .match(Emoji.replaceEmojiWithSpaces(originalMessageText))
+    // Only linkify links that are fully visible
+    ?.filter(match => match.lastIndex <= displayedTextLength);
 
   if (matches == null) {
     return [];
   }
 
-  // Only return matches present in the `messageText`
-  const currentMatches = matches.filter(({ index, lastIndex, url }) => {
-    if (index >= messageText.length) {
-      return false;
-    }
-
-    if (lastIndex > messageText.length) {
-      return false;
-    }
-
-    return messageText.slice(index, lastIndex) === url;
-  });
-
-  return currentMatches.map(match => {
+  return matches.map(match => {
     return {
       start: match.index,
       length: match.lastIndex - match.index,

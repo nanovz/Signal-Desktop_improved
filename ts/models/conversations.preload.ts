@@ -5,6 +5,7 @@ import lodash from 'lodash';
 import { v4 as generateGuid } from 'uuid';
 import PQueue from 'p-queue';
 import { ContentHint } from '@signalapp/libsignal-client';
+import { MuteExpiration } from '@signalapp/types';
 
 import type { ReadonlyDeep } from 'type-fest';
 import type {
@@ -16,8 +17,8 @@ import type {
   QuotedMessageType,
   SenderKeyInfoType,
   SettableConversationAttributesType,
-} from '../model-types.d.ts';
-import { DataReader, DataWriter } from '../sql/Client.preload.ts';
+} from '../model-types.std.ts';
+import { DataReader, DataWriter } from '../sql/Client.dom.ts';
 import { getConversation } from '../util/getConversation.preload.ts';
 import {
   copyAttachmentIntoTempDirectory,
@@ -29,8 +30,11 @@ import {
   upgradeMessageSchema,
   writeNewAttachmentData,
 } from '../util/migrations.preload.ts';
+import { getExistingAttachmentDataForReuse } from '../util/attachments/deduplicateAttachment.preload.ts';
 import { drop } from '../util/drop.std.ts';
 import { isShallowEqual } from '../util/isShallowEqual.std.ts';
+import type { NotifyWhileMutedKey } from '../util/notifyWhileMuted.std.ts';
+import { NOTIFY_WHILE_MUTED_FIELDS } from '../util/notifyWhileMuted.std.ts';
 import { getInitials } from '../util/getInitials.std.ts';
 import { clearTimeoutIfNecessary } from '../util/clearTimeoutIfNecessary.std.ts';
 import { getMessageSentTimestamp } from '../util/getMessageSentTimestamp.std.ts';
@@ -38,9 +42,10 @@ import { getNotificationTextForMessage } from '../util/getNotificationTextForMes
 import { getNotificationDataForMessage } from '../util/getNotificationDataForMessage.preload.ts';
 import type { ProfileNameChangeType } from '../util/getStringForProfileChange.std.ts';
 import type { AttachmentType, ThumbnailType } from '../types/Attachment.std.ts';
+import { TranscodingTargetQuality } from '../types/transcoding.std.ts';
 import { toDayMillis } from '../util/timestamp.std.ts';
-import { areWeAdmin } from '../util/areWeAdmin.preload.ts';
-import { isBlocked } from '../util/isBlocked.preload.ts';
+import { areWeAdmin } from '../util/areWeAdmin.dom.ts';
+import { isBlocked } from '../util/isBlocked.dom.ts';
 import { getAboutText } from '../util/getAboutText.dom.ts';
 import {
   getAvatar,
@@ -49,15 +54,12 @@ import {
 } from '../util/avatarUtils.preload.ts';
 import { getDraftPreview } from '../util/getDraftPreview.preload.ts';
 import { hasDraft } from '../util/hasDraft.std.ts';
-import { hydrateStoryContext } from '../util/hydrateStoryContext.preload.ts';
+import { getStoryReplyContext } from '../util/getStoryReplyContext.std.ts';
 import { normalizeProfileName } from '../util/normalizeProfileName.std.ts';
-import type {
-  StickerType,
-  StickerWithHydratedData,
-} from '../types/Stickers.preload.ts';
+import type { StickerType } from '../types/Stickers.preload.ts';
 import * as Stickers from '../types/Stickers.preload.ts';
 import { StorySendMode } from '../types/Stories.std.ts';
-import type { EmbeddedContactWithHydratedAvatar } from '../types/EmbeddedContact.std.ts';
+import type { EmbeddedContactType } from '../types/EmbeddedContact.std.ts';
 import {
   type GroupV2InfoType,
   messageSender,
@@ -77,19 +79,16 @@ import type {
   ConversationType,
   DraftPreviewType,
 } from '../state/ducks/conversations.preload.ts';
-import type {
-  AvatarColorType,
-  ConversationColorType,
-  CustomColorType,
-} from '../types/Colors.std.ts';
+import type { AvatarColorType } from '../types/Avatar.std.ts';
 import { strictAssert } from '../util/assert.std.ts';
 import { isConversationMuted } from '../util/isConversationMuted.std.ts';
+import { canConversationBeUnarchived } from '../util/canConversationBeUnarchived.dom.ts';
 import { isConversationSMSOnly } from '../util/isConversationSMSOnly.std.ts';
+import { isConversationEverUnregistered } from '../util/isConversationEverUnregistered.std.ts';
 import {
-  isConversationEverUnregistered,
   isConversationUnregistered,
   isConversationUnregisteredAndStale,
-} from '../util/isConversationUnregistered.dom.ts';
+} from '../util/isConversationUnregistered.std.ts';
 import { sniffImageMimeType } from '../util/sniffImageMimeType.std.ts';
 import { isValidE164 } from '../util/isValidE164.std.ts';
 import type { MIMEType } from '../types/MIME.std.ts';
@@ -103,6 +102,7 @@ import {
   ServiceIdKind,
   normalizeServiceId,
   normalizePni,
+  isPniString,
 } from '../types/ServiceId.std.ts';
 import { isAciString } from '../util/isAciString.std.ts';
 import {
@@ -111,22 +111,25 @@ import {
   decryptProfileName,
   hashProfileKey,
 } from '../Crypto.node.ts';
-import { decryptAttachmentV2 } from '../AttachmentCrypto.node.ts';
+import {
+  decryptAttachmentV2,
+  getPlaintextHashForInMemoryAttachment,
+} from '../AttachmentCrypto.node.ts';
 import * as Bytes from '../Bytes.std.ts';
 import type { DraftBodyRanges } from '../types/BodyRange.std.ts';
 import { migrateColor } from '../util/migrateColor.node.ts';
 import { isNotNil } from '../util/isNotNil.std.ts';
 import { signalProtocolStore } from '../SignalProtocolStore.preload.ts';
-import { shouldSaveNotificationAvatarToDisk } from '../services/notifications.preload.ts';
-import { storageServiceUploadJob } from '../services/storage.preload.ts';
+import { shouldSaveNotificationAvatarToDisk } from '../services/notifications.dom.ts';
+import { runStorageServiceUploadJob } from '../services/storage.preload.ts';
 import { challengeHandler } from '../services/challengeHandler.preload.ts';
 import { sendUsernameChangeSyncMessage } from '../services/username.preload.ts';
 import { getSendOptions } from '../util/getSendOptions.preload.ts';
-import type { IsConversationAcceptedOptionsType } from '../util/isConversationAccepted.preload.ts';
+import type { IsConversationAcceptedOptionsType } from '../util/isConversationAccepted.dom.ts';
 import {
   isConversationAccepted,
   isTrustedContact,
-} from '../util/isConversationAccepted.preload.ts';
+} from '../util/isConversationAccepted.dom.ts';
 import {
   getNumber,
   getProfileName,
@@ -134,18 +137,17 @@ import {
   getTitleNoDefault,
   hasNumberTitle,
   hasUsernameTitle,
+  hasSharedNameTitle,
   canHaveUsername,
-} from '../util/getTitle.preload.ts';
+  canHaveSharedName,
+} from '../util/getTitle.dom.ts';
 import { markConversationRead } from '../util/markConversationRead.preload.ts';
-import { handleMessageSend } from '../util/handleMessageSend.preload.ts';
+import { handleMessageSend } from '../util/handleMessageSend.dom.ts';
 import { getConversationMembers } from '../util/getConversationMembers.dom.ts';
 import { updateConversationsWithUuidLookup } from '../updateConversationsWithUuidLookup.dom.ts';
 import { ReadStatus } from '../messages/MessageReadStatus.std.ts';
 import { SendStatus } from '../messages/MessageSendState.std.ts';
-import type {
-  LinkPreviewType,
-  LinkPreviewWithHydratedData,
-} from '../types/message/LinkPreviews.std.ts';
+import type { LinkPreviewType } from '../types/message/LinkPreviews.std.ts';
 import type { PollCreateType } from '../types/Polls.dom.ts';
 import {
   MINUTE,
@@ -159,7 +161,7 @@ import {
   repeat,
   zipObject,
 } from '../util/iterables.std.ts';
-import * as universalExpireTimer from '../util/universalExpireTimer.preload.ts';
+import * as universalExpireTimer from '../util/universalExpireTimer.dom.ts';
 import type { GroupNameCollisionsWithIdsByTitle } from '../util/groupMemberNameCollisions.std.ts';
 import {
   isDirectConversation,
@@ -181,6 +183,7 @@ import {
   conversationQueueJobEnum,
 } from '../jobs/conversationJobQueue.preload.ts';
 import { getProfile } from '../util/getProfile.preload.ts';
+import { profileService } from '../services/profiles.preload.ts';
 import { SEALED_SENDER } from '../types/SealedSender.std.ts';
 import { createIdenticon } from '../util/createIdenticon.preload.tsx';
 import { createLogger } from '../logging/log.std.ts';
@@ -188,17 +191,21 @@ import * as Errors from '../types/errors.std.ts';
 import { isMessageUnread } from '../util/isMessageUnread.std.ts';
 import type { SenderKeyTargetType } from '../util/sendToGroup.preload.ts';
 import {
+  getOurAddress,
   resetSenderKey,
   sendContentMessageToGroup,
 } from '../util/sendToGroup.preload.ts';
 import { singleProtoJobQueue } from '../jobs/singleProtoJobQueue.preload.ts';
 import { TimelineMessageLoadingState } from '../util/timelineUtil.std.ts';
 import { SeenStatus } from '../MessageSeenStatus.std.ts';
-import { getConversationIdForLogging } from '../util/idForLogging.preload.ts';
+import { getConversationIdForLogging } from '../util/idForLogging.dom.ts';
 import { getSendTarget } from '../util/getSendTarget.std.ts';
 import { getRecipients } from '../util/getRecipients.dom.ts';
 import { validateConversation } from '../util/validateConversation.dom.ts';
-import { isSignalConversation } from '../util/isSignalConversation.dom.ts';
+import {
+  isReservedConversation,
+  isSignalConversation,
+} from '../util/isReservedConversation.dom.ts';
 import { removePendingMember } from '../util/removePendingMember.preload.ts';
 import {
   isMember,
@@ -206,7 +213,7 @@ import {
   isMemberBanned,
   isMemberPending,
   isMemberRequestingToJoin,
-} from '../util/groupMembershipUtils.preload.ts';
+} from '../util/groupMembershipUtils.dom.ts';
 import { imageToBlurHash } from '../util/imageToBlurHash.dom.ts';
 import { ReceiptType } from '../types/Receipt.std.ts';
 import { getQuoteAttachment } from '../util/makeQuote.preload.ts';
@@ -214,13 +221,14 @@ import {
   deriveAccessKeyFromProfileKey,
   deriveProfileKeyVersion,
 } from '../util/zkgroup.node.ts';
-import { incrementMessageCounter } from '../util/incrementMessageCounter.preload.ts';
+import { incrementMessageCounter } from '../util/incrementMessageCounter.dom.ts';
 import { generateMessageId } from '../util/generateMessageId.node.ts';
 import {
   getMessageAuthorAci,
   getMessageAuthorText,
 } from '../util/getMessageAuthorText.preload.ts';
 import { downscaleOutgoingAttachment } from '../util/attachments.preload.ts';
+import { migrateDataToFileSystem } from '../util/attachments/migrateDataToFilesystem.std.ts';
 import {
   MessageRequestResponseSource,
   type MessageRequestResponseInfo,
@@ -230,7 +238,7 @@ import type { AddressableMessage } from '../textsecure/messageReceiverEvents.std
 import {
   getConversationIdentifier,
   getAddressableMessage,
-} from '../util/syncIdentifiers.preload.ts';
+} from '../util/syncIdentifiers.dom.ts';
 import { explodePromise } from '../util/explodePromise.std.ts';
 import { getCallHistorySelector } from '../state/selectors/callHistory.std.ts';
 import { migrateLegacyReadStatus } from '../messages/migrateLegacyReadStatus.std.ts';
@@ -245,7 +253,7 @@ import {
   GENERIC_CLEANUP_FIELDS,
   GROUP_CLEANUP_FIELDS,
 } from '../util/cleanup.preload.ts';
-import { MessageModel } from './messages.preload.ts';
+import { MessageModel } from './messages.dom.ts';
 import {
   applyNewAvatar,
   buildAccessControlAddFromInviteLinkChange,
@@ -262,6 +270,7 @@ import {
   buildGroupLink,
   buildInviteLinkPasswordChange,
   buildModifyMemberLabelChange,
+  buildModifyMemberProfileKeyChange,
   buildModifyMemberRoleChange,
   buildNewGroupLinkChange,
   buildPromoteMemberChange,
@@ -274,17 +283,24 @@ import {
   waitThenRespondToGroupV2Migration,
 } from '../groups.preload.ts';
 import { safeSetTimeout } from '../util/timeout.std.ts';
-import { getTypingIndicatorSetting } from '../util/Settings.preload.ts';
+import { getTypingIndicatorSetting } from '../util/Settings.dom.ts';
 import { INITIAL_EXPIRE_TIMER_VERSION } from '../util/expirationTimer.std.ts';
 import { maybeNotify } from '../messages/maybeNotify.preload.ts';
 import { missingCaseError } from '../util/missingCaseError.std.ts';
-import * as Message from '../types/Message2.preload.ts';
-import { itemStorage } from '../textsecure/Storage.preload.ts';
-import { isUsernameValid } from '../util/Username.dom.ts';
+import * as Message from '../types/Message2.dom.ts';
+import { itemStorage } from '../textsecure/Storage.dom.ts';
+import { isUsernameValid } from '../util/Username.std.ts';
 import type { Emoji } from '../axo/emoji.std.ts';
-import { canConversationOnlyBeMutedAlways } from '../conversations/canConversationOnlyBeMutedAlways.dom.ts';
 import { keyTransparency } from '../services/keyTransparency.preload.ts';
 import type { PollSource } from '../messageModifiers/Polls.preload.ts';
+import {
+  isReservedServiceId,
+  isSignalServiceId,
+} from '../types/ReservedConversations.std.ts';
+import { QualifiedAddress } from '../types/QualifiedAddress.std.ts';
+import { registrationJobQueue } from '../jobs/registrationJobQueue.preload.ts';
+import { areWeInGroupWith } from '../util/areWeInGroupWith.dom.ts';
+import { ourProfileKeyService } from '../services/ourProfileKey.std.ts';
 
 const { compact, isNumber, throttle, debounce } = lodash;
 
@@ -381,6 +397,7 @@ export class ConversationModel {
   readonly #privVerifiedEnum?: typeof signalProtocolStore.VerifiedStatus;
   #isShuttingDown = false;
   readonly #savePromises = new Set<Promise<void>>();
+  #updateUnreadGeneration = 0;
 
   public get id(): string {
     return this.#_attributes.id;
@@ -419,11 +436,9 @@ export class ConversationModel {
       );
     };
 
-    if (hasAttributeChanged('profileKey')) {
-      this.onChangeProfileKey();
-    }
-
-    const clearUsernameTriggers: Array<keyof ConversationAttributesType> = [
+    const clearUsernameOrSharedNameTriggers: Array<
+      keyof ConversationAttributesType
+    > = [
       'name',
       'profileName',
       'profileFamilyName',
@@ -431,10 +446,21 @@ export class ConversationModel {
       'systemGivenName',
       'systemFamilyName',
       'systemNickname',
+      'nicknameGivenName',
+      'nicknameFamilyName',
     ];
 
-    if (clearUsernameTriggers.some(attrName => hasAttributeChanged(attrName))) {
+    if (
+      clearUsernameOrSharedNameTriggers.some(attrName =>
+        hasAttributeChanged(attrName)
+      )
+    ) {
       drop(this.maybeClearUsername());
+      drop(this.maybeClearSharedName());
+    }
+
+    if (hasAttributeChanged('username')) {
+      drop(this.maybeClearSharedName());
     }
 
     if (hasAttributeChanged('members') || hasAttributeChanged('membersV2')) {
@@ -642,14 +668,8 @@ export class ConversationModel {
       return undefined;
     }
 
-    // We need the user's profileKeyCredential, which requires a roundtrip with the
-    //   server, and most definitely their profileKey. A getProfiles() call will
-    //   ensure that we have as much as we can get with the data we have.
-    if (!us.get('profileKeyCredential')) {
-      await us.getProfiles();
-    }
-
-    const profileKeyCredentialBase64 = us.get('profileKeyCredential');
+    const profileKeyCredentialBase64 =
+      await profileService.getProfileKeyCredential(us);
     strictAssert(profileKeyCredentialBase64, 'Must have profileKeyCredential');
 
     if (serviceIdKind === ServiceIdKind.ACI) {
@@ -710,19 +730,12 @@ export class ConversationModel {
       `addPendingApprovalRequest/${idLog}`
     );
 
-    // We need the user's profileKeyCredential, which requires a roundtrip with the
-    //   server, and most definitely their profileKey. A getProfiles() call will
-    //   ensure that we have as much as we can get with the data we have.
-    let profileKeyCredentialBase64 = toRequest.get('profileKeyCredential');
-    if (!profileKeyCredentialBase64) {
-      await toRequest.getProfiles();
-
-      profileKeyCredentialBase64 = toRequest.get('profileKeyCredential');
-      if (!profileKeyCredentialBase64) {
-        throw new Error(
-          `promotePendingMember/${idLog}: No profileKeyCredential for conversation ${toRequest.idForLogging()}`
-        );
-      }
+    const profileKeyCredentialBase64 =
+      await profileService.getProfileKeyCredential(toRequest);
+    if (profileKeyCredentialBase64 == null) {
+      throw new Error(
+        `promotePendingMember/${idLog}: No profileKeyCredential for conversation ${toRequest.idForLogging()}`
+      );
     }
 
     // This user's pending state may have changed in the time between the user's
@@ -755,19 +768,12 @@ export class ConversationModel {
       );
     }
 
-    // We need the user's profileKeyCredential, which requires a roundtrip with the
-    //   server, and most definitely their profileKey. A getProfiles() call will
-    //   ensure that we have as much as we can get with the data we have.
-    let profileKeyCredentialBase64 = toRequest.get('profileKeyCredential');
-    if (!profileKeyCredentialBase64) {
-      await toRequest.getProfiles();
-
-      profileKeyCredentialBase64 = toRequest.get('profileKeyCredential');
-      if (!profileKeyCredentialBase64) {
-        throw new Error(
-          `addMember/${idLog}: No profileKeyCredential for conversation ${toRequest.idForLogging()}`
-        );
-      }
+    const profileKeyCredentialBase64 =
+      await profileService.getProfileKeyCredential(toRequest);
+    if (profileKeyCredentialBase64 == null) {
+      throw new Error(
+        `addMember/${idLog}: No profileKeyCredential for conversation ${toRequest.idForLogging()}`
+      );
     }
 
     // This user's pending state may have changed in the time between the user's
@@ -1001,7 +1007,13 @@ export class ConversationModel {
     return isBlocked(this.attributes);
   }
 
-  block({ viaStorageServiceSync = false } = {}): void {
+  block({
+    viaStorageServiceSync,
+    timestamp,
+  }: {
+    viaStorageServiceSync: boolean;
+    timestamp: number | undefined;
+  }): void {
     if (isMe(this.attributes)) {
       log.error(`${this.idForLogging()}: Refusing to block Note to Self`);
       return;
@@ -1011,20 +1023,50 @@ export class ConversationModel {
     const wasBlocked = this.isBlocked();
 
     const serviceId = this.getServiceId();
-    if (serviceId && isAciString(serviceId)) {
-      drop(itemStorage.blocked.addBlockedServiceId(serviceId));
+    if (isSignalConversation(this)) {
+      drop(itemStorage.blocked.setReleaseNotesChatBlocked(true, timestamp));
+      blocked = true;
+    } else if (serviceId && isAciString(serviceId)) {
+      strictAssert(
+        !isReservedServiceId(serviceId),
+        "Can't block reserved service id"
+      );
+      drop(itemStorage.blocked.addBlockedServiceId(serviceId, timestamp));
+
+      const profileKey = itemStorage.get('profileKey');
+      if (
+        !wasBlocked &&
+        Bytes.isNotEmpty(profileKey) &&
+        window.ConversationController.areWePrimaryDevice()
+      ) {
+        // If we aren't in any groups with this contact we just blocked, rotate profileKey
+        const shouldWeRotate = !areWeInGroupWith(serviceId);
+        if (shouldWeRotate) {
+          log.info(
+            `${this.idForLogging()}: Newly blocked and not in any shared groups. Rotating profile key.`
+          );
+          drop(
+            registrationJobQueue.add({
+              type: 'RotateProfileKey',
+              id: generateGuid(),
+              oldProfileKeyBase64: Bytes.toBase64(profileKey),
+            })
+          );
+        }
+      }
+
       blocked = true;
     }
 
     const e164 = this.get('e164');
     if (e164) {
-      drop(itemStorage.blocked.addBlockedNumber(e164));
+      drop(itemStorage.blocked.addBlockedNumber(e164, timestamp));
       blocked = true;
     }
 
     const groupId = this.get('groupId');
     if (groupId) {
-      drop(itemStorage.blocked.addBlockedGroup(groupId));
+      drop(itemStorage.blocked.addBlockedGroup(groupId, timestamp));
       blocked = true;
     }
 
@@ -1042,7 +1084,14 @@ export class ConversationModel {
     const wasBlocked = this.isBlocked();
 
     const serviceId = this.getServiceId();
-    if (serviceId && isAciString(serviceId)) {
+    if (serviceId && isSignalServiceId(serviceId)) {
+      drop(itemStorage.blocked.setReleaseNotesChatBlocked(false, undefined));
+      unblocked = true;
+    } else if (serviceId && isAciString(serviceId)) {
+      strictAssert(
+        !isReservedServiceId(serviceId),
+        "Can't unblock reserved service id"
+      );
       drop(itemStorage.blocked.removeBlockedServiceId(serviceId));
       unblocked = true;
     }
@@ -1071,6 +1120,10 @@ export class ConversationModel {
     }
 
     return unblocked;
+  }
+
+  isTerminated(): boolean {
+    return this.get('terminated') === true;
   }
 
   async removeContact({
@@ -1108,10 +1161,11 @@ export class ConversationModel {
         ? {
             source: MessageRequestResponseSource.STORAGE_SERVICE,
             learnedAtMs: Date.now(),
+            blockedAt: undefined,
           }
         : {
             source: MessageRequestResponseSource.LOCAL,
-            timestamp: Date.now(),
+            blockedAt: Date.now(),
           },
       { shouldSave: false }
     );
@@ -1444,7 +1498,7 @@ export class ConversationModel {
       return;
     }
 
-    if (isSignalConversation(this.attributes)) {
+    if (isReservedConversation(this.attributes)) {
       return;
     }
 
@@ -1592,14 +1646,12 @@ export class ConversationModel {
     message: MessageAttributesType,
     { isJustSent }: { isJustSent: boolean } = { isJustSent: false }
   ): Promise<void> {
-    await this.#beforeAddSingleMessage(message);
+    await this.#beforeAddSingleMessage();
     this.#doAddSingleMessage(message, { isJustSent });
     this.debouncedUpdateLastMessage();
   }
 
-  async #beforeAddSingleMessage(message: MessageAttributesType): Promise<void> {
-    await hydrateStoryContext(message.id, undefined, { shouldSave: true });
-
+  async #beforeAddSingleMessage(): Promise<void> {
     if (!this.newMessageQueue) {
       this.newMessageQueue = new PQueue({
         concurrency: 1,
@@ -2131,14 +2183,6 @@ export class ConversationModel {
           updated = true;
         }
 
-        const patch = await hydrateStoryContext(message.id, undefined, {
-          shouldSave: true,
-        });
-        if (patch) {
-          updated = true;
-          model.set(patch);
-        }
-
         if (updated) {
           upgraded += 1;
           await window.MessageCache.saveMessage(model.attributes);
@@ -2199,7 +2243,23 @@ export class ConversationModel {
       return;
     }
 
+    const wasBlockedByNumber = oldValue
+      ? itemStorage.blocked.getBlockedNumbers().get(oldValue)
+      : undefined;
+    const serviceId = this.get('serviceId');
+    const wasBlockedByServiceId = serviceId
+      ? itemStorage.blocked.getBlockedServiceIds().get(serviceId)
+      : undefined;
+
     this.set({ e164: e164 || undefined });
+
+    if (wasBlockedByNumber || wasBlockedByServiceId) {
+      this.block({
+        viaStorageServiceSync: false,
+        timestamp:
+          wasBlockedByNumber?.blockedAt ?? wasBlockedByServiceId?.blockedAt,
+      });
+    }
 
     // This user changed their phone number
     if (oldValue && e164) {
@@ -2217,11 +2277,27 @@ export class ConversationModel {
       return;
     }
 
+    const wasBlockedByServiceId = oldValue
+      ? itemStorage.blocked.getBlockedServiceIds().get(oldValue)
+      : undefined;
+    const e164 = this.get('e164');
+    const wasBlockedByNumber = e164
+      ? itemStorage.blocked.getBlockedNumbers().get(e164)
+      : undefined;
+
     this.set({
       serviceId: serviceId
         ? normalizeServiceId(serviceId, 'Conversation.updateServiceId')
         : undefined,
     });
+
+    if (wasBlockedByServiceId || wasBlockedByNumber) {
+      this.block({
+        viaStorageServiceSync: false,
+        timestamp:
+          wasBlockedByNumber?.blockedAt ?? wasBlockedByServiceId?.blockedAt,
+      });
+    }
     drop(DataWriter.updateConversation(this.attributes));
     window.ConversationController.idUpdated(this, 'serviceId', oldValue);
 
@@ -2365,7 +2441,10 @@ export class ConversationModel {
     | Partial<ConversationAttributesType>
     | undefined {
     const needsTitleTransition =
-      hasNumberTitle(this.attributes) || hasUsernameTitle(this.attributes);
+      hasNumberTitle(this.attributes) ||
+      hasUsernameTitle(this.attributes) ||
+      hasSharedNameTitle(this.attributes);
+
     const update = {
       messageCount: (this.get('messageCount') || 0) + 1,
       sentMessageCount: (this.get('sentMessageCount') || 0) + 1,
@@ -2465,9 +2544,9 @@ export class ConversationModel {
     const { source } = responseInfo;
     switch (source) {
       case MessageRequestResponseSource.LOCAL:
-        receivedAtMs = responseInfo.timestamp;
+        receivedAtMs = responseInfo.blockedAt;
         receivedAtCounter = incrementMessageCounter();
-        timestamp = responseInfo.timestamp;
+        timestamp = responseInfo.blockedAt;
         break;
       case MessageRequestResponseSource.MRR_SYNC:
         receivedAtMs = responseInfo.receivedAtMs;
@@ -2608,7 +2687,10 @@ export class ConversationModel {
         isSpam?: boolean;
       }) => {
         if (isBlock) {
-          this.block({ viaStorageServiceSync });
+          this.block({
+            viaStorageServiceSync,
+            timestamp: responseInfo.blockedAt,
+          });
         }
 
         if (isBlock || isDelete) {
@@ -2680,7 +2762,7 @@ export class ConversationModel {
 
         if (isLocalAction) {
           const ourAci = itemStorage.user.getCheckedAci();
-          const ourPni = itemStorage.user.getPni();
+          const ourPni = itemStorage.user.getOptionalPni();
           const ourConversation =
             window.ConversationController.getOurConversationOrThrow();
 
@@ -2817,6 +2899,35 @@ export class ConversationModel {
     await DataWriter.updateConversation(this.attributes);
   }
 
+  async updateProfileKey(): Promise<void> {
+    const logId = 'updateProfileKey';
+
+    if (!isGroupV2(this.attributes)) {
+      throw new Error(
+        `${logId}: Cannot update in non-GV2 conversation ${this.idForLogging()}`
+      );
+    }
+
+    const us = window.ConversationController.getOurConversationOrThrow();
+    const profileKeyCredentialBase64 =
+      await profileService.getProfileKeyCredential(us);
+    strictAssert(
+      profileKeyCredentialBase64,
+      `${logId}: Must have our own profileKeyCredential`
+    );
+
+    await this.modifyGroupV2({
+      name: logId,
+      usingCredentialsFrom: [],
+      createGroupChange: async () =>
+        buildModifyMemberProfileKeyChange({
+          group: this.attributes,
+          profileKeyCredentialBase64,
+          serverPublicParamsBase64: window.getServerPublicParams(),
+        }),
+    });
+  }
+
   async cancelJoinRequest(): Promise<void> {
     const ourAci = itemStorage.user.getCheckedAci();
 
@@ -2841,7 +2952,7 @@ export class ConversationModel {
     }
 
     const ourAci = itemStorage.user.getCheckedAci();
-    const ourPni = itemStorage.user.getPni();
+    const ourPni = itemStorage.user.getOptionalPni();
 
     if (this.isMemberPending(ourAci)) {
       await this.modifyGroupV2({
@@ -3587,6 +3698,8 @@ export class ConversationModel {
     pollSource: PollSource;
     terminatorId: string;
     timestamp: number;
+    receivedAtCounter: number;
+    receivedAtDate: number;
     isMeTerminating: boolean;
     expireTimer: DurationInSeconds | undefined;
     expirationStartTimestamp: number | undefined;
@@ -3597,12 +3710,12 @@ export class ConversationModel {
     const terminatorServiceId = terminatorConversation?.getServiceId();
 
     const message = new MessageModel({
-      ...generateMessageId(incrementMessageCounter()),
+      ...generateMessageId(params.receivedAtCounter),
       conversationId: this.id,
       type: 'poll-terminate',
       sent_at: params.timestamp,
       timestamp: params.timestamp,
-      received_at_ms: params.timestamp,
+      received_at_ms: params.receivedAtDate,
       sourceServiceId: terminatorServiceId,
       pollTerminateNotification: {
         question: params.pollQuestion,
@@ -3635,6 +3748,7 @@ export class ConversationModel {
     pinMessage: PinMessageData;
     senderAci: AciString;
     sentAtTimestamp: number;
+    receivedAtCounter: number;
     receivedAtTimestamp: number;
     expireTimer: DurationInSeconds | null;
     expirationStartTimestamp: number | null;
@@ -3643,7 +3757,7 @@ export class ConversationModel {
     const senderIsMe = params.senderAci === ourAci;
 
     const message = new MessageModel({
-      ...generateMessageId(incrementMessageCounter()),
+      ...generateMessageId(params.receivedAtCounter),
       conversationId: this.id,
       type: 'pinned-message-notification',
       sent_at: params.sentAtTimestamp,
@@ -3701,7 +3815,7 @@ export class ConversationModel {
       return;
     }
 
-    if (isSignalConversation(this.attributes)) {
+    if (isReservedConversation(this.attributes)) {
       return;
     }
 
@@ -3963,6 +4077,28 @@ export class ConversationModel {
     return this.get('pni');
   }
 
+  getServiceIdAsPni(): PniString | undefined {
+    // If we have an untagged valid guid in the serviceId field, we assume it's an ACI
+    const aci = this.getAci();
+    if (aci) {
+      return undefined;
+    }
+
+    const serviceId = this.getServiceId();
+    if (!serviceId) {
+      return undefined;
+    }
+
+    if (isPniString(serviceId)) {
+      return serviceId;
+    }
+
+    log.warn(
+      'getServiceIdAsPni: serviceId is not a valid guid, and not a tagged PNI string'
+    );
+    return undefined;
+  }
+
   getGroupLink(): string | undefined {
     if (!isGroupV2(this.attributes)) {
       return undefined;
@@ -4050,6 +4186,7 @@ export class ConversationModel {
 
     const { key } = packData;
     const { emoji, width, height } = stickerData;
+
     const data = await readStickerData(stickerData);
 
     // We need this content type to be an image so we can display an `<img>` instead of a
@@ -4069,23 +4206,30 @@ export class ConversationModel {
       contentType = IMAGE_WEBP;
     }
 
-    const sticker: StickerWithHydratedData = {
+    const sticker: StickerType = {
       packId,
       stickerId,
       packKey: key,
       emoji,
-      data: {
-        size: data.byteLength,
+      data: await migrateDataToFileSystem(
+        {
+          contentType,
+          width,
+          height,
+          size: data.byteLength,
+          blurHash: await imageToBlurHash(
+            new Blob([data], {
+              type: IMAGE_JPEG,
+            })
+          ),
+        },
         data,
-        contentType,
-        width,
-        height,
-        blurHash: await imageToBlurHash(
-          new Blob([data], {
-            type: IMAGE_JPEG,
-          })
-        ),
-      },
+        {
+          writeNewAttachmentData,
+          getExistingAttachmentDataForReuse,
+          getPlaintextHashForInMemoryAttachment,
+        }
+      ),
     };
 
     drop(
@@ -4160,7 +4304,9 @@ export class ConversationModel {
     clearUnreadMetrics(this.id);
 
     const enabledProfileSharing = !this.get('profileSharing');
-    const unarchivedConversation = this.get('isArchived');
+    const shouldUnarchiveConversation = canConversationBeUnarchived(
+      this.attributes
+    );
 
     log.info(
       `beforeMessageSend(${this.idForLogging()}): ` +
@@ -4193,13 +4339,13 @@ export class ConversationModel {
       // active_at & timestamp to now. We want it to stay the same.
       active_at: isEditMessage ? this.get('active_at') : now,
       timestamp: isEditMessage ? this.get('timestamp') : now,
-      ...(unarchivedConversation ? { isArchived: false } : {}),
+      ...(shouldUnarchiveConversation ? { isArchived: false } : {}),
     });
 
     if (enabledProfileSharing) {
       this.captureChange('beforeMessageSend/mandatoryProfileSharing');
     }
-    if (unarchivedConversation) {
+    if (shouldUnarchiveConversation) {
       this.captureChange('beforeMessageSend/unarchive');
     }
 
@@ -4220,12 +4366,12 @@ export class ConversationModel {
     }: {
       attachments: Array<AttachmentType>;
       body: string | undefined;
-      contact?: Array<EmbeddedContactWithHydratedAvatar>;
+      contact?: Array<EmbeddedContactType>;
       bodyRanges?: DraftBodyRanges;
       isViewOnce?: boolean;
-      preview?: Array<LinkPreviewWithHydratedData>;
+      preview?: Array<LinkPreviewType>;
       quote?: QuotedMessageType;
-      sticker?: StickerWithHydratedData;
+      sticker?: StickerType;
       poll?: PollCreateType;
     },
     {
@@ -4248,7 +4394,7 @@ export class ConversationModel {
       return;
     }
 
-    if (isSignalConversation(this.attributes)) {
+    if (isReservedConversation(this.attributes)) {
       return;
     }
 
@@ -4272,8 +4418,9 @@ export class ConversationModel {
       expireTimer = this.get('expireTimer');
     }
 
+    const story = storyId ? await getMessageById(storyId) : undefined;
+
     if (storyId && isGroup(this.attributes)) {
-      const story = await getMessageById(storyId);
       strictAssert(story, 'story being replied to must exist');
       strictAssert(
         story.expireTimer != null && story.expireTimer > 0,
@@ -4288,6 +4435,8 @@ export class ConversationModel {
       expireTimer = story.expireTimer;
       expirationStartTimestamp = story.expirationStartTimestamp;
     }
+
+    const storyReplyContext = story ? getStoryReplyContext(story) : undefined;
 
     const recipientMaybeConversations = map(
       this.getRecipients({
@@ -4332,6 +4481,13 @@ export class ConversationModel {
     if (!sendHQImages && !isForwarding) {
       attachmentsToSend = await Promise.all(
         attachmentsToSend.map(async attachment => {
+          if (attachment.transcodingTargetQuality != null) {
+            return {
+              ...attachment,
+              transcodingTargetQuality: TranscodingTargetQuality.Standard,
+            };
+          }
+
           const downscaledAttachment =
             await downscaleOutgoingAttachment(attachment);
           if (downscaledAttachment !== attachment && attachment.path) {
@@ -4371,6 +4527,7 @@ export class ConversationModel {
         })
       ),
       storyId,
+      storyReplyContext,
       poll,
     });
 
@@ -4417,7 +4574,7 @@ export class ConversationModel {
     const renderStart = Date.now();
 
     // Perform asynchronous tasks before entering the batching mode
-    await this.#beforeAddSingleMessage(model.attributes);
+    await this.#beforeAddSingleMessage();
 
     if (sticker) {
       await addStickerPackReference({
@@ -4475,6 +4632,48 @@ export class ConversationModel {
       log.info(
         `maybeClearUsername(${this.idForLogging()}): adding a notification`
       );
+      const { type, e164, username, sharedGivenName, sharedFamilyName } =
+        this.attributes;
+
+      this.set({ needsTitleTransition: undefined });
+
+      await this.addNotification('title-transition-notification', {
+        readStatus: ReadStatus.Read,
+        seenStatus: SeenStatus.Unseen,
+        titleTransition: {
+          renderInfo: {
+            type,
+            e164,
+            username,
+            sharedGivenName,
+            sharedFamilyName,
+          },
+        },
+      });
+    }
+
+    await DataWriter.updateConversation(this.attributes);
+    this.captureChange('clearUsername');
+  }
+
+  async maybeClearSharedName(): Promise<void> {
+    const { sharedGivenName, sharedFamilyName } = this.attributes;
+
+    if (
+      canHaveSharedName(this.attributes) ||
+      (!sharedGivenName && !sharedFamilyName)
+    ) {
+      return;
+    }
+
+    log.info(
+      `maybeClearSharedName(${this.idForLogging()}): clearing shared name`
+    );
+
+    if (this.get('needsTitleTransition') && getProfileName(this.attributes)) {
+      log.info(
+        `maybeClearSharedName(${this.idForLogging()}): adding a notification`
+      );
       const { type, e164, username } = this.attributes;
 
       this.set({ needsTitleTransition: undefined });
@@ -4487,13 +4686,17 @@ export class ConversationModel {
             type,
             e164,
             username,
+            sharedGivenName,
+            sharedFamilyName,
           },
         },
       });
     }
 
+    this.#doSet({ sharedGivenName: undefined, sharedFamilyName: undefined });
+
     await DataWriter.updateConversation(this.attributes);
-    this.captureChange('clearUsername');
+    this.captureChange('clearSharedName');
   }
 
   async updateUsername(
@@ -4537,7 +4740,10 @@ export class ConversationModel {
         log.info('updateUsername: clearing username corruption');
         await itemStorage.remove('usernameCorrupted');
       }
-      if (!fromStorageService) {
+      if (
+        !fromStorageService &&
+        window.ConversationController.doWeHaveOtherDevices()
+      ) {
         await sendUsernameChangeSyncMessage();
       }
     }
@@ -4909,7 +5115,7 @@ export class ConversationModel {
   ): Promise<void> {
     const isSetByOther = providedSource || providedSentAt !== undefined;
 
-    if (isSignalConversation(this.attributes)) {
+    if (isReservedConversation(this.attributes)) {
       return;
     }
 
@@ -5120,6 +5326,9 @@ export class ConversationModel {
   }
 
   async #updateUnread(): Promise<void> {
+    this.#updateUnreadGeneration += 1;
+    const generation = this.#updateUnreadGeneration;
+
     const options = {
       storyId: undefined,
       includeStoryReplies: !isGroup(this.attributes),
@@ -5128,6 +5337,11 @@ export class ConversationModel {
       DataReader.getTotalUnreadForConversation(this.id, options),
       DataReader.getTotalUnreadMentionsOfMeForConversation(this.id, options),
     ]);
+
+    // Reads run on a worker pool, so an older run can finish after a newer one
+    if (generation !== this.#updateUnreadGeneration) {
+      return;
+    }
 
     const prevUnreadCount = this.get('unreadCount');
     const prevUnreadMentionsCount = this.get('unreadMentionsCount');
@@ -5157,26 +5371,19 @@ export class ConversationModel {
       return undefined;
     }
 
-    const ourGroups =
-      window.ConversationController.getAllGroupsInvolvingServiceId(ourAci);
-    return ourGroups
-      .filter(c => c.hasMember(ourAci) && c.hasMember(theirAci))
+    const theirGroups =
+      window.ConversationController.getAllGroupsInvolvingServiceId(theirAci);
+    return theirGroups
+      .filter(c => !c.isTerminated() && c.hasMember(ourAci))
       .sort(
         (left, right) =>
           (right.get('timestamp') || 0) - (left.get('timestamp') || 0)
       );
   }
 
-  onChangeProfileKey(): void {
-    if (isDirectConversation(this.attributes)) {
-      drop(this.getProfiles());
-    }
-  }
-
   async getProfiles(): Promise<void> {
     // request all conversation members' keys
-    const conversations =
-      this.getMembers() as unknown as Array<ConversationModel>;
+    const conversations = this.getMembers();
 
     const groupId = isGroupV2(this.attributes)
       ? (this.get('groupId') ?? null)
@@ -5249,11 +5456,28 @@ export class ConversationModel {
     }
 
     if (!avatarUrl) {
-      this.set({ profileAvatar: undefined });
+      this.set({ profileAvatar: undefined, remoteAvatarUrl: undefined });
       return;
     }
 
-    if (!this.getAccepted({ ignoreEmptyConvo: true }) && !forceFetch) {
+    const ourAci = itemStorage.user.getAci();
+    const theirAci = this.getAci();
+    const shouldDownload =
+      forceFetch ||
+      this.getAccepted({ ignoreEmptyConvo: true }) ||
+      (ourAci != null &&
+        theirAci != null &&
+        !this.isBlocked() &&
+        !this.isUnregistered() &&
+        window.ConversationController.getAll().some(
+          c =>
+            isGroupV2(c.attributes) &&
+            !c.isTerminated() &&
+            c.getAccepted() &&
+            c.isMember(theirAci) &&
+            c.isMember(ourAci)
+        ));
+    if (!shouldDownload) {
       this.set({ remoteAvatarUrl: avatarUrl });
       return;
     }
@@ -5303,8 +5527,13 @@ export class ConversationModel {
     profileKey: string,
     {
       viaStorageServiceSync = false,
+      skipProfileFetch = false,
       reason,
-    }: { viaStorageServiceSync?: boolean; reason: string }
+    }: {
+      viaStorageServiceSync?: boolean;
+      skipProfileFetch?: boolean;
+      reason: string;
+    }
   ): Promise<boolean> {
     strictAssert(
       profileKey == null || profileKey.length > 0,
@@ -5353,7 +5582,8 @@ export class ConversationModel {
     if (this.get('needsTitleTransition')) {
       log.info(`${logId}: adding a title transition notification`);
 
-      const { type, e164, username } = this.attributes;
+      const { type, e164, username, sharedGivenName, sharedFamilyName } =
+        this.attributes;
 
       this.set({ needsTitleTransition: undefined });
 
@@ -5365,16 +5595,22 @@ export class ConversationModel {
             type,
             e164,
             username,
+            sharedGivenName,
+            sharedFamilyName,
           },
         },
       });
     }
 
-    // Don't trigger immediate profile fetches when syncing to remote storage
-    this.set(
-      { profileKey, accessKey: Bytes.toBase64(derivedAccessKey) },
-      { noTrigger: viaStorageServiceSync }
-    );
+    this.set({ profileKey, accessKey: Bytes.toBase64(derivedAccessKey) });
+
+    if (isMe(this.attributes)) {
+      await ourProfileKeyService.set(Bytes.fromBase64(profileKey));
+    }
+
+    if (!skipProfileFetch && isDirectConversation(this.attributes)) {
+      drop(this.getProfiles());
+    }
 
     // We _don't_ update storage service when we find out about a new profileKey unless
     // we're a primary device
@@ -5536,17 +5772,27 @@ export class ConversationModel {
       (this.get('left') || this.get('terminated'))
     ) {
       await safeCleanupAvatarFiles(this.attributes);
+      const senderKeyInfo = this.get('senderKeyInfo');
+      if (senderKeyInfo?.distributionId) {
+        const ourAddress = getOurAddress();
+        const ourAci = itemStorage.user.getCheckedAci();
+        await signalProtocolStore.removeSenderKey(
+          new QualifiedAddress(ourAci, ourAddress),
+          senderKeyInfo.distributionId
+        );
+      }
       this.set(GROUP_CLEANUP_FIELDS);
     }
 
     await DataWriter.updateConversation(this.attributes);
 
-    if (
-      source === 'local-delete' &&
-      !window.ConversationController.doWeHaveOtherDevices()
-    ) {
-      log.info(`${logId}}: We have no other devices; not sending sync message`);
-    } else if (source === 'local-delete') {
+    const doWeHaveOtherDevices =
+      window.ConversationController.doWeHaveOtherDevices();
+    const isReservedConvo = isReservedConversation(this.attributes);
+    const shouldSync =
+      source === 'local-delete' && doWeHaveOtherDevices && !isReservedConvo;
+
+    if (shouldSync) {
       log.info(`${logId}: Preparing sync message`);
       const timestamp = Date.now();
 
@@ -5604,6 +5850,12 @@ export class ConversationModel {
       }
 
       log.info(`${logId}: Sync message queue complete`);
+    } else {
+      log.info(`${logId}: not syncing`, {
+        source,
+        doWeHaveOtherDevices,
+        isReservedConvo,
+      });
     }
 
     log.info(`${logId}: Starting delete`);
@@ -5638,27 +5890,6 @@ export class ConversationModel {
       pni: this.getPni(),
       groupId: this.get('groupId'),
     });
-  }
-
-  getConversationColor(): ConversationColorType | undefined {
-    return this.get('conversationColor');
-  }
-
-  getCustomColorData(): {
-    customColor?: CustomColorType;
-    customColorId?: string;
-  } {
-    if (this.getConversationColor() !== 'custom') {
-      return {
-        customColor: undefined,
-        customColorId: undefined,
-      };
-    }
-
-    return {
-      customColor: this.get('customColor'),
-      customColorId: this.get('customColorId'),
-    };
   }
 
   areWeAdmin(): boolean {
@@ -5708,14 +5939,17 @@ export class ConversationModel {
   // [X] whitelisted
   // [X] archived
   // [X] markedUnread
-  // [X] dontNotifyForMentionsIfMuted
+  // [X] notifyForCallsIfMuted
+  // [X] notifyForMentionsIfMuted
+  // [X] notifyForRepliesIfMuted
+  // [X] showUnreadReminders
   // [x] firstUnregisteredAt
   captureChange(logMessage: string): void {
     log.info('storageService[captureChange]', logMessage, this.idForLogging());
     this.set({ needsStorageServiceSync: true });
 
     void this.queueJob('captureChange', async () => {
-      storageServiceUploadJob({ reason: `captureChange/${logMessage}` });
+      runStorageServiceUploadJob({ reason: `captureChange/${logMessage}` });
     });
   }
 
@@ -5724,15 +5958,20 @@ export class ConversationModel {
     this.#muteTimer = undefined;
 
     const muteExpiresAt = this.get('muteExpiresAt');
-    if (isNumber(muteExpiresAt) && muteExpiresAt < Number.MAX_SAFE_INTEGER) {
+    if (isNumber(muteExpiresAt) && !MuteExpiration.isAlways(muteExpiresAt)) {
       const delay = muteExpiresAt - Date.now();
       if (delay <= 0) {
-        this.setMuteExpiration(0, { viaStorageServiceSync });
+        this.setMuteExpiration(MuteExpiration.UNMUTED, {
+          viaStorageServiceSync,
+        });
         return;
       }
 
       this.#muteTimer =
-        safeSetTimeout(() => this.setMuteExpiration(0), delay) ?? undefined;
+        safeSetTimeout(
+          () => this.setMuteExpiration(MuteExpiration.UNMUTED),
+          delay
+        ) ?? undefined;
     }
   }
 
@@ -5747,19 +5986,9 @@ export class ConversationModel {
   }
 
   setMuteExpiration(
-    expiresAt = 0,
+    muteExpiresAt: MuteExpiration = MuteExpiration.UNMUTED,
     { viaStorageServiceSync = false } = {}
   ): void {
-    let muteExpiresAt = expiresAt;
-
-    if (
-      muteExpiresAt > 0 &&
-      canConversationOnlyBeMutedAlways(this.attributes)
-    ) {
-      log.error('Invalid mute expiration for only-always-mute conversation');
-      muteExpiresAt = Number.MAX_SAFE_INTEGER;
-    }
-
     const prevExpiration = this.get('muteExpiresAt');
 
     if (prevExpiration === muteExpiresAt) {
@@ -6045,15 +6274,56 @@ export class ConversationModel {
     }
   }
 
-  setDontNotifyForMentionsIfMuted(newValue: boolean): void {
-    const previousValue = Boolean(this.get('dontNotifyForMentionsIfMuted'));
-    if (previousValue === newValue) {
+  setNotifyWhileMuted(key: NotifyWhileMutedKey, newValue: boolean): void {
+    const attributeName = NOTIFY_WHILE_MUTED_FIELDS[key];
+
+    if (this.get(attributeName) === newValue) {
       return;
     }
 
-    this.set({ dontNotifyForMentionsIfMuted: newValue });
+    this.set({ [attributeName]: newValue });
+
     drop(DataWriter.updateConversation(this.attributes));
-    this.captureChange('dontNotifyForMentionsIfMuted');
+    this.captureChange(attributeName);
+  }
+
+  setShowUnreadReminders(newValue: boolean): void {
+    if (this.get('showUnreadReminders') === newValue) {
+      return;
+    }
+
+    this.set({ showUnreadReminders: newValue });
+
+    drop(DataWriter.updateConversation(this.attributes));
+    this.captureChange('showUnreadReminders');
+  }
+
+  private static readonly RESETTABLE_NOTIFICATION_ITEMS = [
+    ...Object.values(NOTIFY_WHILE_MUTED_FIELDS),
+    'showUnreadReminders',
+  ] as const;
+
+  resetNotificationSettings(): void {
+    if (
+      ConversationModel.RESETTABLE_NOTIFICATION_ITEMS.every(
+        name => this.get(name) === undefined
+      )
+    ) {
+      return;
+    }
+
+    this.set({
+      notifyForCallsIfMuted: undefined,
+      notifyForMentionsIfMuted: undefined,
+      notifyForRepliesIfMuted: undefined,
+      showUnreadReminders: undefined,
+    } satisfies Record<
+      (typeof ConversationModel.RESETTABLE_NOTIFICATION_ITEMS)[number],
+      undefined
+    >);
+
+    drop(DataWriter.updateConversation(this.attributes));
+    this.captureChange('resetNotificationSettings');
   }
 
   acknowledgeGroupMemberNameCollisions(

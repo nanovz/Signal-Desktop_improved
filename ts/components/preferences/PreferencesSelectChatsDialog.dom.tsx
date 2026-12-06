@@ -23,7 +23,7 @@ import {
 import type { GetConversationByIdType } from '../../state/selectors/conversations.dom.ts';
 import { SizeObserver } from '../../hooks/useSizeObserver.dom.tsx';
 import { tw } from '../../axo/tw.dom.tsx';
-import { AxoDialog } from '../../axo/AxoDialog.dom.tsx';
+import { AxoDialog } from '../../axo/dialogs/AxoDialog.dom.tsx';
 
 export type ChatFolderSelection = Readonly<{
   selectedRecipientIds: ReadonlyArray<string>;
@@ -161,7 +161,9 @@ export function PreferencesSelectChatsDialog(
     if (filteredConversations.length === 0) {
       result.push({
         type: RowType.EmptyResults,
-        message: 'No items',
+        message: i18n(
+          'icu:Preferences__EditChatFolderPage__SelectChatsDialog__NoChats'
+        ),
       });
     }
 
@@ -193,12 +195,16 @@ export function PreferencesSelectChatsDialog(
 
   return (
     <AxoDialog.Root open onOpenChange={handleClose}>
-      <AxoDialog.Content size="md" escape="cancel-is-destructive">
+      <AxoDialog.Content
+        size="md"
+        escape="cancel-is-destructive"
+        disableMissingAriaDescriptionWarning
+      >
         <AxoDialog.Header>
           <AxoDialog.Title>{props.title}</AxoDialog.Title>
           <AxoDialog.Close />
         </AxoDialog.Header>
-        <AxoDialog.ExperimentalSearch>
+        <AxoDialog.Search>
           <SearchInput
             i18n={i18n}
             placeholder={i18n(
@@ -208,8 +214,12 @@ export function PreferencesSelectChatsDialog(
             onChange={handleSearchInputChange}
             noMargin
           />
-        </AxoDialog.ExperimentalSearch>
-        <AxoDialog.Body scrollbarWidth="none" padding="only-scrollbar-gutter">
+        </AxoDialog.Search>
+        <AxoDialog.Body
+          scrollbarWidth="none"
+          // ConversationList has its own scroll container so we need to do this
+          padding="deprecated-only-scrollbar-gutter"
+        >
           {selectedRecipientIds.size > 0 && (
             <ContactPills>
               {Array.from(selectedRecipientIds, conversationId => {
@@ -236,7 +246,7 @@ export function PreferencesSelectChatsDialog(
           <SizeObserver>
             {(ref, size) => {
               return (
-                <div ref={ref} className={tw('h-96 w-full')}>
+                <div ref={ref} className={tw('h-96 w-full text-primary')}>
                   {size != null && !size.hidden && (
                     <ConversationList
                       dimensions={size}

@@ -10,7 +10,7 @@ import {
   getGroupStories,
   getMe,
 } from '../selectors/conversations.dom.ts';
-import { getAllSignalConnections } from '../selectors/conversations-extra.preload.ts';
+import { getAllSignalConnections } from '../selectors/conversations-extra.dom.ts';
 import { getDistributionListsWithMembers } from '../selectors/storyDistributionLists.dom.ts';
 import { getIntl, getTheme } from '../selectors/user.std.ts';
 import { getPreferredBadgeSelector } from '../selectors/badges.preload.ts';
@@ -42,7 +42,7 @@ export const SmartStoriesSettingsModal = memo(
     const getPreferredBadge = useSelector(getPreferredBadgeSelector);
     const storyViewReceiptsEnabled = useSelector(getHasStoryViewReceiptSetting);
     const onStoryViewReceiptsChange = (value: boolean) => {
-      putItem('storyViewReceiptsEnabled', value);
+      void putItem('storyViewReceiptsEnabled', value);
       const account = window.ConversationController.getOurConversationOrThrow();
       account.captureChange('storyViewReceiptsEnabled');
     };

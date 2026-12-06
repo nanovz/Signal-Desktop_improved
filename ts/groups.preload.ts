@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import lodash from 'lodash';
-import type { ClientZkGroupCipher } from '@signalapp/libsignal-client/zkgroup.js';
+import { v4 as generateGuid } from 'uuid';
 import { LRUCache } from 'lru-cache';
+
+import type { ClientZkGroupCipher } from '@signalapp/libsignal-client/zkgroup.js';
+
 import { createLogger } from './logging/log.std.ts';
 import {
   getCheckedGroupCredentialsForToday,
   maybeFetchNewCredentials,
 } from './services/groupCredentialFetcher.preload.ts';
-import { DataReader, DataWriter } from './sql/Client.preload.ts';
+import { DataReader, DataWriter } from './sql/Client.dom.ts';
 import {
   toWebSafeBase64,
   fromWebSafeBase64,
@@ -35,14 +38,14 @@ import type {
   GroupV2PendingMemberType,
   GroupV2BannedMemberType,
   MessageAttributesType,
-} from './model-types.d.ts';
+} from './model-types.std.ts';
 import {
   createProfileKeyCredentialPresentation,
   decodeProfileKeyCredentialPresentation,
-  decryptGroupBlob,
-  decryptProfileKey,
   decryptAci,
+  decryptGroupBlob,
   decryptPni,
+  decryptProfileKey,
   decryptServiceId,
   deriveGroupID,
   deriveGroupPublicParams,
@@ -75,9 +78,9 @@ import {
   uploadGroupAvatar,
 } from './textsecure/WebAPI.preload.ts';
 import { HTTPError } from './types/HTTPError.std.ts';
-import { CURRENT_SCHEMA_VERSION as MAX_MESSAGE_SCHEMA } from './types/Message2.preload.ts';
+import { CURRENT_SCHEMA_VERSION as MAX_MESSAGE_SCHEMA } from './types/Message2.dom.ts';
 import type { ConversationModel } from './models/conversations.preload.ts';
-import { getGroupSizeHardLimit } from './groups/limits.dom.ts';
+import { getGroupSizeHardLimit } from './groups/limits.std.ts';
 import {
   isGroupV1 as getIsGroupV1,
   isGroupV2 as getIsGroupV2,
@@ -109,7 +112,7 @@ import {
 } from './jobs/conversationJobQueue.preload.ts';
 import { ReadStatus } from './messages/MessageReadStatus.std.ts';
 import { SeenStatus } from './MessageSeenStatus.std.ts';
-import { incrementMessageCounter } from './util/incrementMessageCounter.preload.ts';
+import { incrementMessageCounter } from './util/incrementMessageCounter.dom.ts';
 import { sleep } from './util/sleep.std.ts';
 import { groupInvitesRoute } from './util/signalRoutes.std.ts';
 import {
@@ -117,35 +120,38 @@ import {
   validateGroupSendEndorsementsExpiration,
 } from './util/groupSendEndorsements.preload.ts';
 import { getProfile } from './util/getProfile.preload.ts';
+import { profileService } from './services/profiles.preload.ts';
 import { generateMessageId } from './util/generateMessageId.node.ts';
 import { postSaveUpdates } from './util/cleanup.preload.ts';
-import { MessageModel } from './models/messages.preload.ts';
-import { areWePending } from './util/groupMembershipUtils.preload.ts';
+import { MessageModel } from './models/messages.dom.ts';
+import { areWePending } from './util/groupMembershipUtils.dom.ts';
 import {
   isConversationAccepted,
   isTrustedContact,
-} from './util/isConversationAccepted.preload.ts';
-import { itemStorage } from './textsecure/Storage.preload.ts';
+} from './util/isConversationAccepted.dom.ts';
+import { itemStorage } from './textsecure/Storage.dom.ts';
 import {
   EMOJI_OUTGOING_BYTE_LIMIT,
   SERVER_EMOJI_BYTE_LIMIT,
   SERVER_STRING_BYTE_LIMIT,
 } from './types/GroupMemberLabels.std.ts';
-import { getConversationIdForLogging } from './util/idForLogging.preload.ts';
+import { getConversationIdForLogging } from './util/idForLogging.dom.ts';
 import { toNumber } from './util/toNumber.std.ts';
+import { computeGroupNameHash } from './util/Conversation.preload.ts';
+import { Emoji } from './axo/emoji.std.ts';
+import { areWeInGroupWith } from './util/areWeInGroupWith.dom.ts';
+import { registrationJobQueue } from './jobs/registrationJobQueue.preload.ts';
 
 import Actions = Proto.GroupChange.Actions;
 import AccessRequired = Proto.AccessControl.AccessRequired;
 import MemberRole = Proto.Member.Role;
-import { computeGroupNameHash } from './util/Conversation.preload.ts';
-import { Emoji } from './axo/emoji.std.ts';
 
 const { compact, difference, flatten, fromPairs, isNumber, omit, values } =
   lodash;
 
 const log = createLogger('groups');
 
-export { joinViaLink } from './groups/joinViaLink.preload.ts';
+export { startJoinViaLink } from './groups/joinViaLink.preload.ts';
 
 export type GroupFields = {
   readonly id: Uint8Array<ArrayBuffer>;
@@ -274,6 +280,9 @@ export async function getPreJoinGroupInfo(
   masterKeyBase64: string
 ): Promise<Proto.GroupJoinInfo> {
   const data = deriveGroupFields(Bytes.fromBase64(masterKeyBase64));
+
+  // Ensure we have the credentials we need before attempting GroupsV2 operations
+  await maybeFetchNewCredentials();
 
   return makeRequestWithCredentials({
     // oxlint-disable-next-line typescript/restrict-template-expressions
@@ -661,13 +670,8 @@ export async function buildAddMembersChange(
         return;
       }
 
-      // Refresh our local data to be sure
-      if (!contact.get('profileKey') || !contact.get('profileKeyCredential')) {
-        await contact.getProfiles();
-      }
-
-      const profileKey = contact.get('profileKey');
-      const profileKeyCredential = contact.get('profileKeyCredential');
+      const profileKeyCredential =
+        await profileService.getProfileKeyCredential(contact);
 
       const member = {
         userId: encryptServiceId(clientZkGroupCipher, serviceId),
@@ -681,7 +685,7 @@ export async function buildAddMembersChange(
       // This is inspired by [Android's equivalent code][0].
       //
       // [0]: https://github.com/signalapp/Signal-Android/blob/2be306867539ab1526f0e49d1aa7bd61e783d23f/libsignal/service/src/main/java/org/whispersystems/signalservice/api/groupsv2/GroupsV2Operations.java#L152-L174
-      if (profileKey && profileKeyCredential) {
+      if (profileKeyCredential != null) {
         const presentation = createProfileKeyCredentialPresentation(
           clientZkProfileCipher,
           profileKeyCredential,
@@ -860,6 +864,42 @@ export function buildInviteLinkPasswordChange(
     modifyInviteLinkPassword: {
       inviteLinkPassword: Bytes.fromBase64(inviteLinkPassword),
     },
+  });
+}
+
+export function buildModifyMemberProfileKeyChange({
+  group,
+  profileKeyCredentialBase64,
+  serverPublicParamsBase64,
+}: {
+  group: ConversationAttributesType;
+  profileKeyCredentialBase64: string;
+  serverPublicParamsBase64: string;
+}): Actions.Params {
+  if (!group.secretParams) {
+    throw new Error(
+      'buildModifyMemberProfileKeyChange: group was missing secretParams!'
+    );
+  }
+
+  const clientZkProfileCipher = getClientZkProfileOperations(
+    serverPublicParamsBase64
+  );
+  const presentation = createProfileKeyCredentialPresentation(
+    clientZkProfileCipher,
+    profileKeyCredentialBase64,
+    group.secretParams
+  );
+
+  return toGroupActionsParams({
+    version: (group.revision || 0) + 1,
+    modifyMemberProfileKeys: [
+      {
+        presentation,
+        userId: null,
+        profileKey: null,
+      },
+    ],
   });
 }
 
@@ -1542,27 +1582,12 @@ export async function modifyGroupV2({
       // oxlint-disable-next-line no-await-in-loop
       await window.waitForEmptyEventQueue();
 
-      // Fetch profiles for contacts that do not have credentials (or have
-      // expired credentials)
-      {
-        const membersMissingCredentials = usingCredentialsFrom.filter(member =>
-          member.hasProfileKeyCredentialExpired()
-        );
-        const logIds = membersMissingCredentials.map(member =>
-          member.idForLogging()
-        );
-
-        if (logIds.length !== 0) {
-          log.info(
-            `modifyGroupV2/${logId}: Fetching profiles for ${logIds.join(', ')}`
-          );
-        }
-
-        // oxlint-disable-next-line no-await-in-loop
-        await Promise.all(
-          membersMissingCredentials.map(member => member.getProfiles())
-        );
-      }
+      // oxlint-disable-next-line no-await-in-loop
+      await Promise.all(
+        usingCredentialsFrom.map(member => {
+          return profileService.getProfileKeyCredential(member);
+        })
+      );
 
       log.info(`modifyGroupV2/${logId}: Queuing attempt ${attempt}`);
 
@@ -1681,21 +1706,17 @@ export async function modifyGroupV2({
         if (logIds.length !== 0) {
           log.warn(
             `modifyGroupV2/${logId}: Profile key credentials were not ` +
-              `up-to-date. Updating profiles for ${logIds.join(', ')} and retrying`
+              `up-to-date. Refetching for ${logIds.join(', ')} and retrying`
           );
         }
 
+        // The next attempt fetches new credentials
         for (const member of usingCredentialsFrom) {
           member.set({
             profileKeyCredential: null,
             profileKeyCredentialExpiration: null,
           });
         }
-
-        // oxlint-disable-next-line no-await-in-loop
-        await Promise.all(
-          usingCredentialsFrom.map(member => member.getProfiles())
-        );
 
         // Fetch credentials only once
         refreshedCredentials = true;
@@ -1843,10 +1864,7 @@ export async function createGroupV2(
 
   const ourConversation =
     window.ConversationController.getOurConversationOrThrow();
-  if (ourConversation.hasProfileKeyCredentialExpired()) {
-    log.info(`createGroupV2/${logId}: fetching our own credentials`);
-    await ourConversation.getProfiles();
-  }
+  await profileService.getProfileKeyCredential(ourConversation);
 
   const membersV2: Array<GroupV2MemberType> = [
     {
@@ -1879,12 +1897,9 @@ export async function createGroupV2(
         return;
       }
 
-      // Refresh our local data to be sure
-      if (contact.hasProfileKeyCredentialExpired()) {
-        await contact.getProfiles();
-      }
-
-      if (contact.get('profileKey') && contact.get('profileKeyCredential')) {
+      const profileKeyCredential =
+        await profileService.getProfileKeyCredential(contact);
+      if (profileKeyCredential != null) {
         strictAssert(isAciString(contactServiceId), 'profile key without ACI');
         membersV2.push({
           aci: contactServiceId,
@@ -2251,12 +2266,9 @@ export async function getGroupMigrationMembers(
           return null;
         }
 
-        // Refresh our local data to be sure
-        if (!contact.get('profileKeyCredential')) {
-          await contact.getProfiles();
-        }
-
-        if (!contact.get('profileKeyCredential')) {
+        const profileKeyCredential =
+          await profileService.getProfileKeyCredential(contact);
+        if (profileKeyCredential == null) {
           log.warn(
             `getGroupMigrationMembers/${logId}: membersV2 - no profileKeyCredential for ${e164}, skipping.`
           );
@@ -2518,7 +2530,7 @@ export async function initiateMigrationToGroupV2(
       });
 
       if (itemStorage.blocked.isGroupBlocked(previousGroupV1Id)) {
-        await itemStorage.blocked.addBlockedGroup(groupId);
+        await itemStorage.blocked.addBlockedGroup(groupId, undefined);
       }
 
       // Save these most recent updates to conversation
@@ -2605,7 +2617,7 @@ function buildMigrationBubble(
   newAttributes: ConversationAttributesType
 ): GroupChangeMessageType {
   const ourAci = itemStorage.user.getCheckedAci();
-  const ourPni = itemStorage.user.getPni();
+  const ourPni = itemStorage.user.getOptionalPni();
   const ourConversationId =
     window.ConversationController.getOurConversationId();
 
@@ -2862,14 +2874,14 @@ export async function respondToGroupV2Migration({
           );
 
           if (itemStorage.blocked.isGroupBlocked(previousGroupV1Id)) {
-            await itemStorage.blocked.addBlockedGroup(groupId);
+            await itemStorage.blocked.addBlockedGroup(groupId, undefined);
           }
 
           if (wereWePreviouslyAMember) {
             log.info(
               `respondToGroupV2Migration/${logId}: Upgrading group with migration/removed events`
             );
-            const ourNumber = itemStorage.user.getNumber();
+            const ourNumber = itemStorage.user.getOptionalNumber();
             await updateGroup({
               conversation,
               receivedAt,
@@ -2881,7 +2893,9 @@ export async function respondToGroupV2Migration({
                   addedBy: undefined,
                   left: true,
                   members: (conversation.get('members') || []).filter(
-                    item => item !== ourAci && item !== ourNumber
+                    item =>
+                      item !== ourAci &&
+                      (ourNumber == null || item !== ourNumber)
                   ),
                 },
                 groupChangeMessages: [
@@ -3001,7 +3015,7 @@ export async function respondToGroupV2Migration({
   });
 
   if (itemStorage.blocked.isGroupBlocked(previousGroupV1Id)) {
-    await itemStorage.blocked.addBlockedGroup(groupId);
+    await itemStorage.blocked.addBlockedGroup(groupId, undefined);
   }
 
   // Save these most recent updates to conversation
@@ -3167,7 +3181,7 @@ async function updateGroup(
 
   const { newAttributes, groupChangeMessages, newProfileKeys } = updates;
   const ourAci = itemStorage.user.getCheckedAci();
-  const ourPni = itemStorage.user.getPni();
+  const ourPni = itemStorage.user.getOptionalPni();
 
   const wasMemberOrPending =
     conversation.hasMember(ourAci) ||
@@ -3176,7 +3190,7 @@ async function updateGroup(
   const isMemberOrPending =
     !newAttributes.left ||
     newAttributes.pendingMembersV2?.some(
-      item => item.serviceId === ourAci || item.serviceId === ourPni
+      item => item.serviceId === ourAci || (ourPni && item.serviceId === ourPni)
     );
 
   // Ensure that all generated messages are ordered properly.
@@ -3262,7 +3276,7 @@ async function updateGroup(
   const justAdded = !wasMemberOrPending && isMemberOrPending;
   const addedBy =
     newAttributes.pendingMembersV2?.find(
-      item => item.serviceId === ourAci || item.serviceId === ourPni
+      item => item.serviceId === ourAci || (ourPni && item.serviceId === ourPni)
     )?.addedByUserId || newAttributes.addedBy;
 
   if (justAdded) {
@@ -3321,6 +3335,13 @@ async function updateGroup(
       });
     }
   }
+  const justLeft = conversation.hasMember(ourAci) && !isMemberOrPending;
+  const previousMemberACIs = (conversation.get('membersV2') || []).map(
+    member => member.aci
+  );
+  const currentMemberACIs = (newAttributes.membersV2 || []).map(
+    member => member.aci
+  );
 
   // We update group membership last to ensure that all notifications are in place before
   //   the group updates happen on the model.
@@ -3360,6 +3381,72 @@ async function updateGroup(
 
   // Save these most recent updates to conversation
   await updateConversation(conversation.attributes);
+
+  // Do these checks after group was updated - we want areWeInGroupWith to be accurate
+  const profileKey = itemStorage.get('profileKey');
+  if (
+    window.ConversationController.areWePrimaryDevice() &&
+    Bytes.isNotEmpty(profileKey)
+  ) {
+    const shouldWeRotate = getShouldWeRotateProfileKey({
+      logId: `updateGroup/${logId}`,
+      justLeft,
+      previousMemberACIs,
+      currentMemberACIs,
+    });
+    if (shouldWeRotate) {
+      await registrationJobQueue.add({
+        type: 'RotateProfileKey',
+        id: generateGuid(),
+        oldProfileKeyBase64: Bytes.toBase64(profileKey),
+      });
+    }
+  }
+}
+
+export function getShouldWeRotateProfileKey({
+  logId,
+  justLeft,
+  previousMemberACIs,
+  currentMemberACIs,
+}: {
+  logId: string;
+  justLeft: boolean;
+  previousMemberACIs: Array<AciString>;
+  currentMemberACIs: Array<AciString>;
+}): boolean {
+  if (justLeft) {
+    const blockedAcis = previousMemberACIs.filter(aci =>
+      itemStorage.blocked.isServiceIdBlocked(aci)
+    );
+    const result = blockedAcis.some(aci => !areWeInGroupWith(aci));
+
+    if (result) {
+      log.info(
+        `${logId}: We just left group; a former member was blocked and is no longer in any shared groups`
+      );
+    }
+
+    return result;
+  }
+
+  const justLeftGroupAcis = difference(previousMemberACIs, currentMemberACIs);
+  if (justLeftGroupAcis.length > 0) {
+    const blockedAcis = justLeftGroupAcis.filter(aci =>
+      itemStorage.blocked.isServiceIdBlocked(aci)
+    );
+    const result = blockedAcis.some(aci => !areWeInGroupWith(aci));
+
+    if (result) {
+      log.info(
+        `${logId}: Group member who left group was blocked and is no longer in any shared groups`
+      );
+    }
+
+    return result;
+  }
+
+  return false;
 }
 
 // Exported for testing
@@ -4214,7 +4301,7 @@ async function generateLeftGroupChanges(
   const logId = idForLogging(group.groupId);
   log.info(`generateLeftGroupChanges/${logId}: Starting...`);
   const ourAci = itemStorage.user.getCheckedAci();
-  const ourPni = itemStorage.user.getCheckedPni();
+  const ourPni = itemStorage.user.getOptionalPni();
 
   const { masterKey, groupInviteLinkPassword } = group;
   let { revision } = group;
@@ -4243,7 +4330,8 @@ async function generateLeftGroupChanges(
     addedBy: undefined,
     membersV2: (group.membersV2 || []).filter(member => member.aci !== ourAci),
     pendingMembersV2: (group.pendingMembersV2 || []).filter(
-      member => member.serviceId !== ourAci && member.serviceId !== ourPni
+      member =>
+        member.serviceId !== ourAci && (!ourPni || member.serviceId !== ourPni)
     ),
     pendingAdminApprovalV2: (group.pendingAdminApprovalV2 || []).filter(
       member => member.aci !== ourAci
@@ -4636,7 +4724,7 @@ function extractDiffs({
   const logId = idForLogging(old.groupId);
   const details: Array<GroupV2ChangeDetailType> = [];
   const ourAci = itemStorage.user.getCheckedAci();
-  const ourPni = itemStorage.user.getPni();
+  const ourPni = itemStorage.user.getOptionalPni();
   const ACCESS_ENUM = Proto.AccessControl.AccessRequired;
 
   let areWeInGroup = false;
@@ -4645,7 +4733,7 @@ function extractDiffs({
   let whoInvitedUsUserId = null;
 
   function isUs(serviceId: ServiceIdString): boolean {
-    return serviceId === ourAci || serviceId === ourPni;
+    return serviceId === ourAci || (ourPni != null && serviceId === ourPni);
   }
   function keepOnlyOurAdds(
     list: Array<GroupV2ChangeDetailType>
@@ -6055,8 +6143,8 @@ async function applyGroupState({
   const ourAci = itemStorage.user.getCheckedAci();
 
   // members
-  const wasPreviouslyAMember = (result.membersV2 || []).some(
-    item => item.aci !== ourAci
+  const wasPreviouslyAMember = (group.membersV2 || []).some(
+    item => item.aci === ourAci
   );
   if (groupState.members) {
     result.membersV2 = groupState.members.map(member => {

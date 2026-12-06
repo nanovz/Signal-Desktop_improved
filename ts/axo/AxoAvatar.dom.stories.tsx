@@ -5,8 +5,8 @@ import type { JSX, ReactNode } from 'react';
 import { action } from '@storybook/addon-actions';
 import { AxoAvatar } from './AxoAvatar.dom.tsx';
 import { tw } from './tw.dom.tsx';
-import { BADGES_FIXTURE } from '../test-helpers/axoStorybookFixtures.std.tsx';
-import { _getAllAxoSymbolIconNames } from './_internal/AxoSymbolDefs.generated.std.ts';
+import { BADGES_FIXTURE } from './_test-helpers/storybookFixtures.std.tsx';
+import { _getAllAxoSymbolNames } from './_internal/AxoSymbolDefs.generated.std.ts';
 import { AxoTokens } from './AxoTokens.std.ts';
 
 export default {
@@ -83,7 +83,7 @@ export function Gradients(): JSX.Element {
     <Row>
       {Array.from({ length: gradientsCount }, (_, index) => {
         return (
-          <Cell label="">
+          <Cell key={index} label="">
             <AxoAvatar.Root size={64}>
               <AxoAvatar.Content label={null}>
                 <AxoAvatar.Gradient identifierHash={index} />
@@ -178,7 +178,7 @@ export function Initials(): JSX.Element {
 }
 
 export function Icons(): JSX.Element {
-  const icons = _getAllAxoSymbolIconNames();
+  const icons = _getAllAxoSymbolNames();
   return (
     <SizesTemplate>
       {size => (

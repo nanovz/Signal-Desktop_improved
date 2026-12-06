@@ -1,17 +1,16 @@
 // Copyright 2025 Signal Messenger, LLC
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { createWriteStream, existsSync } from 'node:fs';
-import { extname } from 'node:path';
-import {
-  constants as FS_CONSTANTS,
-  copyFile,
-  mkdir,
-  rename,
-} from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { extname } from 'pathe';
+import { mkdir, rename } from 'node:fs/promises';
 import { exists } from 'fs-extra';
+import { clonefile } from '@signalapp/clonefile';
 
-import { getAbsoluteAttachmentPath as doGetAbsoluteAttachmentPath } from '../util/migrations.preload.ts';
+import {
+  doesAttachmentExist,
+  getAbsoluteAttachmentPath as doGetAbsoluteAttachmentPath,
+} from '../util/migrations.preload.ts';
 import {
   decryptAttachmentV2ToSink,
   safeUnlink,
@@ -54,8 +53,8 @@ export async function runAttachmentBackupJob(
     throw new AttachmentPermanentlyMissingError('No path property');
   }
 
-  const absolutePath = dependencies.getAbsoluteAttachmentPath(path);
-  if (!existsSync(absolutePath)) {
+  const attachmentExists = await doesAttachmentExist(path);
+  if (!attachmentExists) {
     throw new AttachmentPermanentlyMissingError('No file at provided path');
   }
 
@@ -101,12 +100,7 @@ export async function runAttachmentBackupJob(
     const tempPath = `${destinationLocalBackupFilePath}.tmp-${Bytes.toHex(getRandomBytes(8))}`;
 
     try {
-      // Set COPYFILE_FICLONE for Copy on Write (OS dependent, graceful fallback to copy)
-      await copyFile(
-        sourceAttachmentPath,
-        tempPath,
-        FS_CONSTANTS.COPYFILE_FICLONE
-      );
+      await clonefile(sourceAttachmentPath, tempPath);
       await rename(tempPath, destinationLocalBackupFilePath);
     } catch (error) {
       await safeUnlink(tempPath);

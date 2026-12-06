@@ -10,7 +10,7 @@ import LinkifyIt from 'linkify-it';
 
 import { maybeParseUrl } from '../util/url.std.ts';
 
-import type { AttachmentWithHydratedData } from './Attachment.std.ts';
+import type { InMemoryAttachmentDraftType } from './Attachment.std.ts';
 import {
   artAddStickersRoute,
   groupInvitesRoute,
@@ -20,16 +20,22 @@ import type { Backups } from '../protobuf/index.std.ts';
 import type { LinkPreviewType } from './message/LinkPreviews.std.ts';
 import { Emoji } from '../axo/emoji.std.ts';
 
-const { isNumber, compact, isEmpty, range } = lodash;
+const { isNumber, compact, isEmpty } = lodash;
 
-export type LinkPreviewImage = AttachmentWithHydratedData;
+export type LinkPreviewDraftImageType = InMemoryAttachmentDraftType;
 
-export type LinkPreviewResult = {
-  title: string | null;
+export type LinkPreviewDraftType = {
+  title: string | undefined;
   url: string;
-  image?: LinkPreviewImage;
-  description: string | null;
-  date: number | null;
+  image?: LinkPreviewDraftImageType;
+  description: string | undefined;
+  date: number | undefined;
+
+  // Hydrated separately
+  domain: string | undefined;
+  isStickerPack: boolean;
+  isCallLink: boolean;
+  callLinkRoomId: string | undefined;
 };
 
 export enum LinkPreviewSourceType {
@@ -204,38 +210,6 @@ export function getDomain(href: string): string {
   return url.hostname;
 }
 
-// See <https://tools.ietf.org/html/rfc3986>.
-const VALID_URI_CHARACTERS = new Set([
-  '%',
-  // "gen-delims"
-  ':',
-  '/',
-  '?',
-  '#',
-  '[',
-  ']',
-  '@',
-  // "sub-delims"
-  '!',
-  '$',
-  '&',
-  "'",
-  '(',
-  ')',
-  '*',
-  '+',
-  ',',
-  ';',
-  '=',
-  // unreserved
-  // oxlint-disable-next-line typescript/no-misused-spread
-  ...String.fromCharCode(...range(65, 91), ...range(97, 123)),
-  ...range(10).map(String),
-  '-',
-  '.',
-  '_',
-  '~',
-]);
 const ASCII_PATTERN = /[\u0020-\u007F]/g;
 const MAX_HREF_LENGTH = 2 ** 12;
 
@@ -302,13 +276,5 @@ export function isLinkSneaky(href: string): boolean {
     return true;
   }
 
-  // We can't use `url.pathname` (and so on) because it automatically encodes strings.
-  //   For example, it turns `/aquí` into `/aqu%C3%AD`.
-  const startOfPathAndHash = href.indexOf('/', url.protocol.length + 4);
-  const pathAndHash =
-    startOfPathAndHash === -1 ? '' : href.substr(startOfPathAndHash);
-  // oxlint-disable-next-line typescript/no-misused-spread
-  return [...pathAndHash].some(
-    character => !VALID_URI_CHARACTERS.has(character)
-  );
+  return false;
 }

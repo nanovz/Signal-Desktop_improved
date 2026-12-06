@@ -5,10 +5,14 @@
 // ts/types/Storage.d.ts
 export type CapabilitiesType = {
   attachmentBackfill: boolean;
+  replyPrivately: boolean;
   usernameChangeSyncMessage: boolean;
 };
-export type CapabilitiesUploadType = {
-  attachmentBackfill: true;
+export type CapabilitiesUploadType = Required<{
+  attachmentBackfill: boolean;
+  replyPrivately: true;
   spqr: true;
   usernameChangeSyncMessage: true;
-};
+  optionalPhoneNumber: boolean;
+  storage: boolean;
+}>;

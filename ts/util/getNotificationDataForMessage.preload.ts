@@ -4,7 +4,7 @@
 import type { ReadonlyDeep } from 'type-fest';
 
 import type { RawBodyRange } from '../types/BodyRange.std.ts';
-import type { ReadonlyMessageAttributesType } from '../model-types.d.ts';
+import type { ReadonlyMessageAttributesType } from '../model-types.std.ts';
 import type { ICUStringMessageParamsByKeyType } from '../types/Util.std.ts';
 import * as Attachment from './Attachment.std.ts';
 import * as EmbeddedContact from '../types/EmbeddedContact.std.ts';
@@ -28,8 +28,8 @@ import {
 } from '../state/selectors/conversations.dom.ts';
 import { getStringForConversationMerge } from './getStringForConversationMerge.std.ts';
 import { getStringForProfileChange } from './getStringForProfileChange.std.ts';
-import { getTitleNoDefault, getNumber } from './getTitle.preload.ts';
-import { findAndFormatContact } from './findAndFormatContact.preload.ts';
+import { getTitleNoDefault, getNumber } from './getTitle.dom.ts';
+import { findAndFormatContact } from './findAndFormatContact.dom.ts';
 import { isGroup, isMe } from './whatTypeOfConversation.dom.ts';
 import { strictAssert } from './assert.std.ts';
 import {
@@ -53,7 +53,7 @@ import {
   isMessageRequestResponse,
   isPinnedMessageNotification,
 } from '../state/selectors/message.preload.ts';
-import { getAuthor } from '../messages/sources.preload.ts';
+import { getAuthor } from '../messages/sources.dom.ts';
 import {
   messageHasPaymentEvent,
   getPaymentEventNotificationText,
@@ -61,7 +61,7 @@ import {
 import { MessageRequestResponseEvent } from '../types/MessageRequestResponseEvent.std.ts';
 import { missingCaseError } from './missingCaseError.std.ts';
 import { getUserConversationId } from '../state/selectors/user.std.ts';
-import { itemStorage } from '../textsecure/Storage.preload.ts';
+import { itemStorage } from '../textsecure/Storage.dom.ts';
 import { Emoji } from '../axo/emoji.std.ts';
 
 const log = createLogger('getNotificationDataForMessage');
@@ -157,7 +157,7 @@ export function getNotificationDataForMessage(
     const changes = GroupChange.renderChange<string>(change, {
       i18n,
       ourAci: itemStorage.user.getCheckedAci(),
-      ourPni: itemStorage.user.getCheckedPni(),
+      ourPni: itemStorage.user.getOptionalPni(),
       renderContact: (conversationId: string) => {
         const conversation = window.ConversationController.get(conversationId);
         return conversation
@@ -359,9 +359,10 @@ export function getNotificationDataForMessage(
   const { body: untrimmedBody = '', bodyRanges = [] } = attributes;
   const body = untrimmedBody.trim();
 
-  if (attachments.length) {
+  const attachment = attachments.at(0);
+  if (attachment != null) {
     // This should never happen but we want to be extra-careful.
-    const attachment = attachments[0] || {};
+
     const { contentType } = attachment;
 
     const tooBigAttachmentCount = attachments.filter(
@@ -374,7 +375,7 @@ export function getNotificationDataForMessage(
       };
     }
 
-    if (contentType === MIME.IMAGE_GIF || Attachment.isGIF(attachments)) {
+    if (contentType === MIME.IMAGE_GIF || Attachment.isGIF(attachment)) {
       return {
         bodyRanges,
         emoji: Emoji.FERRIS_WHEEL,
@@ -441,7 +442,7 @@ export function getNotificationDataForMessage(
       callHistorySelector: getCallHistorySelector(state),
       conversationSelector: getConversationSelector(state),
       selectedMessageIds: getSelectedMessageIds(state),
-      targetedMessageId: getTargetedMessage(state)?.id,
+      targetedMessageId: getTargetedMessage(state)?.id ?? null,
     });
     if (callingNotification) {
       const text = getCallingNotificationText(callingNotification, i18n);
@@ -479,8 +480,10 @@ export function getNotificationDataForMessage(
   const { contact: contacts } = attributes;
   if (contacts && contacts.length) {
     return {
-      // oxlint-disable-next-line typescript/no-non-null-assertion
-      text: EmbeddedContact.getName(contacts[0]!) || i18n('icu:unknownContact'),
+      text:
+        // oxlint-disable-next-line typescript/no-non-null-assertion
+        EmbeddedContact.getDisplayName(contacts[0]!) ||
+        i18n('icu:unknownContact'),
       emoji: Emoji.BUST_IN_SILHOUETTE,
     };
   }

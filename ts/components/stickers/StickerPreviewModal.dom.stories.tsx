@@ -68,8 +68,11 @@ const pack: StickerPackType = {
 const createProps = (overrideProps: Partial<Props> = {}): Props => ({
   closeStickerPackPreview: action('closeStickerPackPreview'),
   downloadStickerPack: action('downloadStickerPack'),
+  favoriteStickers: overrideProps.favoriteStickers ?? [],
   i18n,
   installStickerPack: action('installStickerPack'),
+  isFavoriteStickersEnabled: true,
+  markStickerAsFavorite: action('markStickerAsFavorite'),
   showToast: action('showToast'),
   uninstallStickerPack: action('uninstallStickerPack'),
   pack: overrideProps.pack ?? pack,
@@ -125,11 +128,6 @@ export function InitialDownload(): JSX.Element {
   };
   const props = createProps({ pack: installingPack });
   return <StickerPreviewModal {...props} />;
-}
-
-export function PackDeleted(): JSX.Element {
-  const props = createProps();
-  return <StickerPreviewModal {...props} pack={undefined} />;
 }
 
 export function PackError(): JSX.Element {

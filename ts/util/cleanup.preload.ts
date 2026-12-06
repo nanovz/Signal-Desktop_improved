@@ -8,14 +8,14 @@ import { pick } from 'lodash';
 import type {
   ConversationAttributesType,
   MessageAttributesType,
-} from '../model-types.d.ts';
-import { MessageModel } from '../models/messages.preload.ts';
+} from '../model-types.std.ts';
+import type { MessageModel } from '../models/messages.dom.ts';
 
 import * as Errors from '../types/errors.std.ts';
 import { createLogger } from '../logging/log.std.ts';
 
 import { MessageSender } from '../textsecure/SendMessage.preload.ts';
-import { DataReader, DataWriter } from '../sql/Client.preload.ts';
+import { DataReader, DataWriter } from '../sql/Client.dom.ts';
 import { deletePackReference } from '../types/Stickers.preload.ts';
 import { isStory } from '../messages/helpers.std.ts';
 import { isDirectConversation } from './whatTypeOfConversation.dom.ts';
@@ -25,7 +25,7 @@ import {
   GroupCallStatus,
   AdhocCallStatus,
 } from '../types/CallDisposition.std.ts';
-import { getMessageIdForLogging } from './idForLogging.preload.ts';
+import { getMessageIdForLogging } from './idForLogging.dom.ts';
 import { singleProtoJobQueue } from '../jobs/singleProtoJobQueue.preload.ts';
 import { MINUTE } from './durations/index.std.ts';
 import { drop } from './drop.std.ts';
@@ -39,10 +39,9 @@ import {
   deleteDraftFile,
   maybeDeleteAttachmentFile,
 } from './migrations.preload.ts';
-import { hydrateStoryContext } from './hydrateStoryContext.preload.ts';
 import { update as updateExpiringMessagesService } from '../services/expiringMessagesDeletion.preload.ts';
 import { tapToViewMessagesDeletionService } from '../services/tapToViewMessagesDeletionService.preload.ts';
-import { throttledUpdateBackupMediaDownloadProgress } from './updateBackupMediaDownloadProgress.preload.ts';
+import { throttledUpdateBackupMediaDownloadProgress } from './updateBackupMediaDownloadProgress.dom.ts';
 import {
   getMessageAttrsToPreserveAfterErase,
   type EraseMessageReasonType,
@@ -184,9 +183,14 @@ async function cleanupStoryReplies(
     parentConversation && !isDirectConversation(parentConversation.attributes)
   );
 
+  // 1:1 story replies stay in the timeline
+  if (!isGroupConversation) {
+    return;
+  }
+
   const replies = await DataReader.getRecentStoryReplies(storyId, pagination);
 
-  const logId = `cleanupStoryReplies(${storyId}/isGroup=${isGroupConversation})`;
+  const logId = `cleanupStoryReplies(${storyId})`;
   const lastMessage = replies[replies.length - 1];
   const lastMessageId = lastMessage?.id;
   const lastReceivedAt = lastMessage?.received_at;
@@ -206,25 +210,11 @@ async function cleanupStoryReplies(
     return;
   }
 
-  if (isGroupConversation) {
-    // Delete all group replies
-    await DataWriter.removeMessagesById(
-      replies.map(reply => reply.id),
-      { cleanupMessages }
-    );
-  } else {
-    // Clean out the storyReplyContext data for 1:1 conversations; these remain in the
-    // 1:1 timeline with a "story not found" message
-    await Promise.all(
-      replies.map(async reply => {
-        const model = window.MessageCache.register(new MessageModel(reply));
-        await hydrateStoryContext(model.id, story, {
-          shouldSave: true,
-          isStoryErased: true,
-        });
-      })
-    );
-  }
+  // Delete all group replies
+  await DataWriter.removeMessagesById(
+    replies.map(reply => reply.id),
+    { cleanupMessages }
+  );
 
   return cleanupStoryReplies(story, {
     // oxlint-disable-next-line typescript/no-non-null-assertion
@@ -388,7 +378,6 @@ export const GENERIC_CLEANUP_FIELDS: Partial<ConversationAttributesType> = {
   markedUnread: undefined,
   messageCount: undefined,
   messageCountBeforeMessageRequests: undefined,
-  messageRequestResponseType: undefined,
 
   messagesDeleted: true,
 
@@ -416,9 +405,8 @@ export const GROUP_CLEANUP_FIELDS: Partial<ConversationAttributesType> = {
 
   color: undefined,
   colorFromPrimary: undefined,
-  conversationColor: undefined,
-  customColor: undefined,
-  customColorId: undefined,
+  bubbleColorPreset: undefined,
+  customChatColorId: undefined,
 
   wallpaperPhotoPointerBase64: undefined,
   wallpaperPreset: undefined,

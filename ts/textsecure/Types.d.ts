@@ -18,8 +18,10 @@ import type { AnyPaymentEvent } from '../types/Payment.std.ts';
 import type { RawBodyRange } from '../types/BodyRange.std.ts';
 import type { StoryMessageRecipientsType } from '../types/Stories.std.ts';
 import type { Emoji } from '../axo/emoji.std.ts';
+import type { EmbeddedContactType } from '../types/EmbeddedContact.std.ts';
 import type {
   DurationSecs,
+  GroupId,
   ReceivedTimestampMs,
   SentTimestampMs,
   ServerTimestampMs,
@@ -133,6 +135,8 @@ export type ProcessedAttachment = {
   downloadPath?: string;
   incrementalMac?: string;
   chunkSize?: number;
+  duration?: number;
+  audioWaveform?: ReadonlyArray<number>;
 };
 
 export type ProcessedGroupV2Context = {
@@ -155,6 +159,7 @@ export type ProcessedQuoteAttachment = {
 export type ProcessedQuote = {
   id?: number;
   authorAci?: AciString;
+  groupId: GroupId | null;
   text?: string;
   attachments: ReadonlyArray<ProcessedQuoteAttachment>;
   bodyRanges?: ReadonlyArray<ProcessedBodyRange>;
@@ -166,12 +171,15 @@ export type ProcessedAvatar = {
   isProfile: boolean;
 };
 
-export type ProcessedContact = Omit<Proto.DataMessage.Contact, 'avatar'> & {
+export type ProcessedContact = Omit<
+  EmbeddedContactType,
+  'avatar' | 'firstNumber' | 'serviceId'
+> & {
   avatar?: ProcessedAvatar;
 };
 
 export type ProcessedPreview = {
-  url?: string;
+  url: string;
   title?: string;
   image?: ProcessedAttachment;
   description?: string;
@@ -179,9 +187,9 @@ export type ProcessedPreview = {
 };
 
 export type ProcessedSticker = {
-  packId?: string;
-  packKey?: string;
-  stickerId?: number;
+  packId: string;
+  packKey: string;
+  stickerId: number;
   emoji?: Emoji.Variant;
   data?: ProcessedAttachment;
 };

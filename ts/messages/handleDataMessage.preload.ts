@@ -7,10 +7,10 @@ import type { z } from 'zod';
 import { createLogger } from '../logging/log.std.ts';
 import * as Errors from '../types/errors.std.ts';
 
-import { isStory } from './helpers.std.ts';
-import { getAuthor } from './sources.preload.ts';
+import { isIncomingStory, isStory } from './helpers.std.ts';
+import { getAuthor } from './sources.dom.ts';
 import { messageHasPaymentEvent } from './payments.std.ts';
-import { getMessageIdForLogging } from '../util/idForLogging.preload.ts';
+import { getMessageIdForLogging } from '../util/idForLogging.dom.ts';
 import {
   deliveryReceiptQueue,
   deliveryReceiptBatcher,
@@ -22,13 +22,20 @@ import {
   sendStateReducer,
   SendStatus,
 } from './MessageSendState.std.ts';
-import { DataReader, DataWriter } from '../sql/Client.preload.ts';
+import { DataReader, DataWriter } from '../sql/Client.dom.ts';
 import { eraseMessageContents } from '../util/cleanup.preload.ts';
 import {
   isDirectConversation,
   isGroup,
   isGroupV1,
+  isGroupV2,
+  isMe,
 } from '../util/whatTypeOfConversation.dom.ts';
+import {
+  getCallIdFromEra,
+  updateLocalHistoryFromGroupCallUpdateMessage,
+} from '../util/callDisposition.preload.ts';
+import { CallMode } from '../types/CallDisposition.std.ts';
 import {
   respondToGroupV2Migration,
   maybeUpdateGroup,
@@ -46,11 +53,12 @@ import { drop } from '../util/drop.std.ts';
 import { strictAssert } from '../util/assert.std.ts';
 import { isAciString } from '../util/isAciString.std.ts';
 import { copyFromQuotedMessage } from './copyQuote.preload.ts';
-import { findStoryMessage } from '../util/findStoryMessage.preload.ts';
+import { findStoryMessage } from '../util/findStoryMessage.dom.ts';
 import { getValidLinkPreviews } from '../util/getValidLinkPreviews.node.ts';
+import { getStoryExpirationStartTimestamp } from '../util/expirationTimer.std.ts';
 import { normalizeServiceId } from '../types/ServiceId.std.ts';
 import { BodyRange, trimMessageWhitespace } from '../types/BodyRange.std.ts';
-import { hydrateStoryContext } from '../util/hydrateStoryContext.preload.ts';
+import { getStoryReplyContext } from '../util/getStoryReplyContext.std.ts';
 import { isMessageEmpty } from '../util/isMessageEmpty.preload.ts';
 import { isValidTapToView } from '../util/isValidTapToView.std.ts';
 import { getNotificationTextForMessage } from '../util/getNotificationTextForMessage.preload.ts';
@@ -66,7 +74,8 @@ import {
   ModifyTargetMessageResult,
 } from '../util/modifyTargetMessage.preload.ts';
 import type { saveAndNotify } from './saveAndNotify.preload.ts';
-import type { MessageModel } from '../models/messages.preload.ts';
+import type { ConversationModel } from '../models/conversations.preload.ts';
+import type { MessageModel } from '../models/messages.dom.ts';
 import { safeParsePartial } from '../util/schemas.std.ts';
 import { PollCreateSchema } from '../types/Polls.dom.ts';
 
@@ -77,7 +86,8 @@ import type {
 } from '../textsecure/Types.d.ts';
 import type { ServiceIdString } from '../types/ServiceId.std.ts';
 import { getCachedSubscriptionConfiguration } from '../util/subscriptionConfiguration.preload.ts';
-import { itemStorage } from '../textsecure/Storage.preload.ts';
+import { itemStorage } from '../textsecure/Storage.dom.ts';
+import { canConversationBeUnarchived } from '../util/canConversationBeUnarchived.dom.ts';
 
 const { isNumber } = lodash;
 
@@ -322,7 +332,7 @@ export async function handleDataMessage(
     // Drop an incoming GroupV2 message if we or the sender are not part of the group
     //   after applying the message's associated group changes.
     if (
-      type === 'incoming' &&
+      (type === 'incoming' || isIncomingStory(message.attributes, ourAci)) &&
       !isDirectConversation(conversation.attributes) &&
       hasGroupV2Prop &&
       (!areWeMember ||
@@ -350,6 +360,19 @@ export async function handleDataMessage(
       log.warn(
         `Received message destined for group ${conversation.idForLogging()}, which we're not a part of. Dropping.`
       );
+      confirm();
+      return;
+    }
+
+    if (initialMessage.groupCallUpdate) {
+      await handleGroupCallUpdateMessage({
+        conversation,
+        sender,
+        isIncoming: type === 'incoming',
+        dataMessage: initialMessage,
+        receivedAt: message.get('received_at'),
+        receivedAtMs: message.get('received_at_ms') ?? null,
+      });
       confirm();
       return;
     }
@@ -412,17 +435,38 @@ export async function handleDataMessage(
         `${storyContext.authorAci})`;
     }
 
+    let initialQuote = initialMessage.quote;
+    if (initialQuote?.groupId) {
+      let expectedQuoteAuthorAci: string | undefined;
+      if (type === 'incoming') {
+        expectedQuoteAuthorAci = ourAci;
+      } else if (type === 'outgoing') {
+        expectedQuoteAuthorAci = conversation.getServiceId();
+      }
+
+      if (!isDirectConversation(conversation.attributes)) {
+        log.warn(`${idLog}: Dropping quote with groupId outside of 1:1`);
+        initialQuote = undefined;
+      } else if (
+        !expectedQuoteAuthorAci ||
+        initialQuote.authorAci !== expectedQuoteAuthorAci
+      ) {
+        log.warn(`${idLog}: Dropping quote with groupId from wrong author`);
+        initialQuote = undefined;
+      }
+    }
+
     // Ensure that quote author's conversation exist
-    if (initialMessage.quote) {
+    if (initialQuote) {
       window.ConversationController.lookupOrCreate({
-        serviceId: initialMessage.quote.authorAci,
+        serviceId: initialQuote.authorAci,
         reason: 'handleDataMessage.quote.author',
       });
     }
 
     const [quote, storyQuote] = await Promise.all([
-      initialMessage.quote
-        ? copyFromQuotedMessage(initialMessage.quote, conversation.id)
+      initialQuote
+        ? copyFromQuotedMessage(initialQuote, conversation.id, type)
         : undefined,
       findStoryMessage({
         conversation: conversation.attributes,
@@ -497,9 +541,7 @@ export async function handleDataMessage(
       storyId: storyQuote?.id,
     };
 
-    // There are type conflicts between ModelAttributesType and protos passed in here
-    // oxlint-disable-next-line typescript/no-explicit-any
-    const dataMessage = await upgradeMessageSchema(withQuoteReference as any);
+    const dataMessage = await upgradeMessageSchema(withQuoteReference);
 
     const isGroupStoryReply =
       isGroup(conversation.attributes) && dataMessage.storyId;
@@ -520,8 +562,11 @@ export async function handleDataMessage(
         );
       }
 
-      const ourPni = itemStorage.user.getCheckedPni();
-      const ourServiceIds = new Set<ServiceIdString>([ourAci, ourPni]);
+      const ourPni = itemStorage.user.getOptionalPni();
+      const ourServiceIds = new Set<ServiceIdString>([ourAci]);
+      if (ourPni != null) {
+        ourServiceIds.add(ourPni);
+      }
 
       // oxlint-disable-next-line no-param-reassign
       message = window.MessageCache.register(message);
@@ -576,13 +621,10 @@ export async function handleDataMessage(
             }
           : undefined,
         storyId: dataMessage.storyId,
+        storyReplyContext: storyQuote
+          ? getStoryReplyContext(storyQuote)
+          : undefined,
       });
-
-      if (storyQuote) {
-        await hydrateStoryContext(message.id, storyQuote, {
-          shouldSave: true,
-        });
-      }
 
       const isSupported = !isUnsupportedMessage(message.attributes);
       if (!isSupported) {
@@ -625,7 +667,10 @@ export async function handleDataMessage(
           if (isStory(message.attributes)) {
             log.info(`${idLog}: Starting story expiration`);
             message.set({
-              expirationStartTimestamp: dataMessage.timestamp,
+              expirationStartTimestamp: getStoryExpirationStartTimestamp({
+                timestamp: dataMessage.timestamp,
+                serverTimestamp: dataMessage.serverTimestamp,
+              }),
             });
           }
         }
@@ -680,10 +725,11 @@ export async function handleDataMessage(
           }
         }
 
-        if (initialMessage.profileKey) {
+        if (initialMessage.profileKey && !isMe(conversation.attributes)) {
           const { profileKey } = initialMessage;
+          const ourE164 = itemStorage.user.getOptionalNumber();
           if (
-            source === itemStorage.user.getNumber() ||
+            (ourE164 != null && source === ourE164) ||
             sourceServiceId === itemStorage.user.getAci()
           ) {
             conversation.set({ profileSharing: true });
@@ -746,8 +792,10 @@ export async function handleDataMessage(
       message = window.MessageCache.register(message);
       conversation.incrementMessageCount();
 
-      // If we sent a message in a given conversation, unarchive it!
-      if (type === 'outgoing') {
+      if (
+        type === 'outgoing' &&
+        canConversationBeUnarchived(conversation.attributes)
+      ) {
         conversation.setArchived(false);
       }
 
@@ -794,4 +842,67 @@ export async function handleDataMessage(
       throw error;
     }
   });
+}
+
+async function handleGroupCallUpdateMessage({
+  conversation,
+  sender,
+  isIncoming,
+  dataMessage,
+  receivedAt,
+  receivedAtMs,
+}: Readonly<{
+  conversation: ConversationModel;
+  sender: ConversationModel;
+  isIncoming: boolean;
+  dataMessage: ProcessedDataMessage;
+  receivedAt: number;
+  receivedAtMs: number | null;
+}>): Promise<void> {
+  strictAssert(dataMessage.groupCallUpdate, 'groupCallUpdate must exist');
+
+  if (!dataMessage.groupV2 || !isGroupV2(conversation.attributes)) {
+    log.warn(
+      'Dropping a group call update for a conversation that is not a GV2 group'
+    );
+    return;
+  }
+
+  if (conversation.get('terminated')) {
+    log.warn(
+      `handleGroupCallUpdateMessage: Dropping group call update for terminated group ${conversation.idForLogging()}`
+    );
+    return;
+  }
+
+  const conversationId = conversation.id;
+  const { eraId } = dataMessage.groupCallUpdate;
+  const callId = eraId != null ? getCallIdFromEra(eraId) : null;
+  log.info(
+    'handleGroupCallUpdateMessage',
+    dataMessage.timestamp,
+    callId,
+    conversationId
+  );
+  window.reduxActions.calling.peekNotConnectedGroupCall({
+    callMode: CallMode.Group,
+    conversationId,
+    callIdAwaitingPeek: callId ?? undefined,
+  });
+  if (callId != null) {
+    const senderServiceId = sender.getServiceId();
+    const canCreate =
+      isIncoming &&
+      conversation.getAccepted({ ignoreEmptyConvo: true }) &&
+      (!conversation.get('announcementsOnly') ||
+        (senderServiceId != null && conversation.isAdmin(senderServiceId)));
+    await updateLocalHistoryFromGroupCallUpdateMessage({
+      conversation,
+      callId,
+      canCreate,
+      timestamp: dataMessage.timestamp,
+      receivedAtCounter: receivedAt,
+      receivedAtMs,
+    });
+  }
 }

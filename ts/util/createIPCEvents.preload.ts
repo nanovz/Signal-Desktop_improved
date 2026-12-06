@@ -1,6 +1,8 @@
 // Copyright 2020 Signal Messenger, LLC
 // SPDX-License-Identifier: AGPL-3.0-only
 
+// TODO: All IPC calls should live in phase0-sandbox.sandbox.ts
+// oxlint-disable signal-desktop/enforce-file-suffix
 import { ipcRenderer } from 'electron';
 import type { SystemPreferences } from 'electron';
 import lodash from 'lodash';
@@ -13,14 +15,14 @@ import * as Settings from '../types/Settings.std.ts';
 import { resolveUsernameByLinkBase64 } from '../services/username.preload.ts';
 import { isInCall } from '../state/selectors/calling.std.ts';
 
-import * as Registration from './registration.preload.ts';
+import * as Registration from './registration.dom.ts';
 import { lookupConversationWithoutServiceId } from './lookupConversationWithoutServiceId.preload.ts';
 import { createLogger } from '../logging/log.std.ts';
 import {
   type NotificationClickData,
   notificationService,
-} from '../services/notifications.preload.ts';
-import { joinViaLink } from '../groups.preload.ts';
+} from '../services/notifications.dom.ts';
+import { startJoinViaLink } from '../groups.preload.ts';
 import {
   StoryViewModeType,
   StoryViewTargetType,
@@ -32,10 +34,11 @@ import type {
   EphemeralSettings,
   SettingsValuesType,
   ThemeType,
-} from './preload.preload.ts';
+} from './preload.sandbox.ts';
 import { SystemTraySetting } from '../types/SystemTraySetting.std.ts';
 import { putStickers } from '../textsecure/WebAPI.preload.ts';
-import OS from './os/osPreload.preload.ts';
+import type { PDFWindowPropsType } from '../windows/pdf/types.std.ts';
+import OS from './os/osPreload.dom.ts';
 
 const { noop } = lodash;
 
@@ -60,6 +63,7 @@ export type IPCEventsCallbacksType = {
     mediaType: 'screen' | 'microphone' | 'camera'
   ) => Promise<ReturnType<SystemPreferences['getMediaAccessStatus']>>;
   installStickerPack: (packId: string, key: string) => Promise<void>;
+  generatePDF: (args: PDFWindowPropsType) => Promise<Uint8Array<ArrayBuffer>>;
   requestCloseConfirmation: () => Promise<boolean>;
   setMediaPlaybackDisabled: (playbackDisabled: boolean) => void;
   showConversationViaNotification: (data: NotificationClickData) => void;
@@ -81,6 +85,7 @@ export type IPCEventsCallbacksType = {
   ) => Promise<string>;
 };
 
+// oxlint-disable-next-line typescript/no-generated-empty-object-type
 type ValuesWithGetters = Omit<
   SettingsValuesType,
   // Async - we'll redefine these in IPCEventsGettersType
@@ -274,6 +279,9 @@ export function createIPCEvents(
         actionSource: 'ui',
       });
     },
+    generatePDF: (args: PDFWindowPropsType) => {
+      return ipcRenderer.invoke('pdf:generate', args);
+    },
     requestCloseConfirmation: async (): Promise<boolean> => {
       try {
         await new Promise<void>((resolve, reject) => {
@@ -399,7 +407,7 @@ export function createIPCEvents(
         return;
       }
       try {
-        await joinViaLink(value);
+        await startJoinViaLink(value);
       } catch (error) {
         log.error(
           'showGroupViaLink: Ran into an error!',

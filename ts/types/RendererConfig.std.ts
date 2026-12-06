@@ -20,18 +20,6 @@ export type configOptionalStringType = z.infer<
   typeof configOptionalStringSchema
 >;
 
-const svr2EnclaveSchema = z.object({
-  createdAt: z.iso.datetime(),
-  id: configRequiredStringSchema,
-});
-export const svr2ConfigSchema = z.object({
-  svr2Url: configRequiredStringSchema,
-  svr2MRENCLAVE: svr2EnclaveSchema,
-});
-
-export type SVR2EnclaveType = z.infer<typeof svr2ConfigSchema>;
-export type SVR2ConfigType = z.infer<typeof svr2ConfigSchema>;
-
 export const rendererConfigSchema = z.object({
   appInstance: configOptionalStringSchema,
   appStartInitialSpellcheckSetting: z.boolean(),
@@ -57,7 +45,6 @@ export const rendererConfigSchema = z.object({
   installPath: configRequiredStringSchema,
   osRelease: configRequiredStringSchema,
   osVersion: configRequiredStringSchema,
-  availableLocales: z.array(configRequiredStringSchema),
   resolvedTranslationsLocale: configRequiredStringSchema,
   resolvedTranslationsLocaleDirection: z.enum(['ltr', 'rtl']),
   hourCyclePreference: HourCyclePreferenceSchema,
@@ -66,6 +53,7 @@ export const rendererConfigSchema = z.object({
   name: configRequiredStringSchema,
   nodeVersion: configRequiredStringSchema,
   proxyUrl: configOptionalStringSchema,
+  rendererLogFilePath: configRequiredStringSchema,
   reducedMotionSetting: z.boolean(),
   registrationChallengeUrl: configRequiredStringSchema,
   serverPublicParams: configRequiredStringSchema,
@@ -76,13 +64,12 @@ export const rendererConfigSchema = z.object({
   sfuUrl: configRequiredStringSchema,
   storageUrl: configRequiredStringSchema,
   stripePublishableKey: configRequiredStringSchema,
+  tempPath: configRequiredStringSchema,
   theme: themeSettingSchema,
   updatesUrl: configRequiredStringSchema,
   resourcesUrl: configRequiredStringSchema,
   userDataPath: configRequiredStringSchema,
   version: configRequiredStringSchema,
-
-  svr2Config: svr2ConfigSchema,
 
   // Only used by main window
   isMainWindowFullScreen: z.boolean(),

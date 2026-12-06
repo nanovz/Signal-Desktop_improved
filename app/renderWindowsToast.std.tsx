@@ -4,7 +4,7 @@
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import type { WindowsNotificationData } from '../ts/services/notifications.preload.ts';
+import type { WindowsNotificationData } from '../ts/services/notifications.dom.ts';
 
 import { NotificationType } from '../ts/types/notifications.std.ts';
 import { missingCaseError } from '../ts/util/missingCaseError.std.ts';
@@ -65,7 +65,11 @@ export function renderWindowsToast({
   // Note:
   //   1) this maps to the notify() function in services/notifications.ts
   //   2) this also maps to the url-handling in main.ts
-  if (type === NotificationType.Message || type === NotificationType.Reaction) {
+  if (
+    type === NotificationType.Message ||
+    type === NotificationType.Reaction ||
+    type === NotificationType.UnreadReminder
+  ) {
     launch = showConversationRoute.toAppUrl({
       token,
     });

@@ -8,7 +8,7 @@ import { AxoTooltip } from './AxoTooltip.dom.tsx';
 import { AxoButton } from './AxoButton.dom.tsx';
 import { tw } from './tw.dom.tsx';
 import { AxoScrollArea } from './AxoScrollArea.dom.tsx';
-import { AxoDialog } from './AxoDialog.dom.tsx';
+import { AxoDialog } from './dialogs/AxoDialog.dom.tsx';
 
 export default {
   title: 'Axo/AxoTooltip',
@@ -123,6 +123,7 @@ export function Accessories(): JSX.Element {
       <Row>
         <Example trigger="None" />
         <Example trigger="Keyboard Shortcut" keyboardShortcut="⌘⇧Y" />
+        {/* oxlint-disable-next-line react/purity */}
         <Example trigger="Timestamp" experimentalTimestamp={Date.now()} />
       </Row>
       <Row>
@@ -135,6 +136,7 @@ export function Accessories(): JSX.Element {
         <Example
           label={LONG_TEXT}
           trigger="Timestamp"
+          // oxlint-disable-next-line react/purity
           experimentalTimestamp={Date.now()}
         />
       </Row>
@@ -167,7 +169,11 @@ export function InScrollArea(): JSX.Element {
 export function InDialog(): JSX.Element {
   return (
     <AxoDialog.Root open>
-      <AxoDialog.Content size="md" escape="cancel-is-destructive">
+      <AxoDialog.Content
+        size="md"
+        escape="cancel-is-destructive"
+        disableMissingAriaDescriptionWarning
+      >
         <AxoDialog.Header>
           <AxoDialog.Title>Title</AxoDialog.Title>
           <AxoDialog.Close />
@@ -196,4 +202,14 @@ export function InDialog(): JSX.Element {
 
 export function Disabled(): JSX.Element {
   return <SimpleExample disabled />;
+}
+
+export function LongText(): ReactNode {
+  return (
+    <AxoTooltip.Root __FORCE_OPEN label="This person is in your contacts.">
+      <AxoButton.Root variant="strong-primary" size="md">
+        Hover Me
+      </AxoButton.Root>
+    </AxoTooltip.Root>
+  );
 }

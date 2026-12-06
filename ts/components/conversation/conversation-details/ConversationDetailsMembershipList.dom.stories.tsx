@@ -13,8 +13,8 @@ import type {
   GroupV2Membership,
 } from './ConversationDetailsMembershipList.dom.tsx';
 import { ConversationDetailsMembershipList } from './ConversationDetailsMembershipList.dom.tsx';
-import type { ContactNameColorType } from '../../../types/Colors.std.ts';
-import { ContactNameColors } from '../../../types/Colors.std.ts';
+import type { ContactNameColorType } from '../../../types/ContactNameColor.std.ts';
+import { ContactNameColors } from '../../../types/ContactNameColor.std.ts';
 import { Emoji } from '../../../axo/emoji.std.ts';
 
 const { i18n } = window.SignalContext;
@@ -53,6 +53,7 @@ export default {
   argTypes: {},
   args: {
     canAddNewMembers: false,
+    canInviteViaGroupLink: false,
     conversationId: '123',
     getPreferredBadge: () => undefined,
     i18n,
@@ -111,4 +112,8 @@ export function None(args: Props): JSX.Element {
 
 export function CanAddNewMembers(args: Props): JSX.Element {
   return <ConversationDetailsMembershipList {...args} canAddNewMembers />;
+}
+
+export function HasGroupLink(args: Props): JSX.Element {
+  return <ConversationDetailsMembershipList {...args} canInviteViaGroupLink />;
 }

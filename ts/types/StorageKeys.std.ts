@@ -1,14 +1,9 @@
 // Copyright 2026 Signal Messenger, LLC
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type { AudioDevice } from '@signalapp/ringrtc';
-import type {
-  CustomColorsItemType,
-  DefaultConversationColorType,
-} from './Colors.std.ts';
 import type { PhoneNumberDiscoverability } from '../util/phoneNumberDiscoverability.std.ts';
 import type { RetryItemType } from '../services/retryPlaceholders.std.ts';
-import type { ConfigMapType as RemoteConfigType } from '../RemoteConfig.dom.ts';
+import type { ConfigMapType as RemoteConfigType } from '../RemoteConfig.std.ts';
 import type { ExtendedStorageID, UnknownRecord } from './StorageService.d.ts';
 
 import type { GroupCredentialType } from '../textsecure/WebAPI.preload.ts';
@@ -29,6 +24,9 @@ import type { LocalBackupExportMetadata } from './LocalExport.std.ts';
 import type { ServerAlertsType } from './ServerAlert.std.ts';
 import type { AssertSameMembers } from './Util.std.ts';
 import type { Emoji } from '../axo/emoji.std.ts';
+import type { PartialRegistrationType } from './StandaloneRegistration.std.ts';
+import type { RegistrationQueueJobState } from '../jobs/registrationJobQueue.preload.ts';
+import type { AudioDevicePref } from './Calling.std.ts';
 
 export type AutoDownloadAttachmentType = {
   photos: boolean;
@@ -49,6 +47,8 @@ export type SentMediaQualitySettingType = 'standard' | 'high';
 
 export type NotificationSettingType = 'message' | 'name' | 'count' | 'off';
 
+export type UnreadCountBadgeType = 'unread-messages' | 'unread-chats';
+
 export type IdentityKeyMap = Record<
   ServiceIdString,
   {
@@ -57,6 +57,19 @@ export type IdentityKeyMap = Record<
   }
 >;
 
+export type BlockedGroup = {
+  readonly blockedAt: number | undefined;
+  readonly groupId: string;
+};
+export type BlockedServiceId = {
+  readonly blockedAt: number | undefined;
+  readonly serviceId: ServiceIdString;
+};
+export type BlockedNumber = {
+  readonly blockedAt: number | undefined;
+  readonly e164: string;
+};
+
 export type StorageAccessType = {
   'always-relay-calls': boolean;
   'audio-notification': boolean;
@@ -64,10 +77,9 @@ export type StorageAccessType = {
   'auto-download-attachment': AutoDownloadAttachmentType;
   autoConvertEmoji: boolean;
   'badge-count-muted-conversations': boolean;
-  'blocked-groups': ReadonlyArray<string>;
-  'blocked-uuids': ReadonlyArray<ServiceIdString>;
+  'blocked-groups': ReadonlyArray<BlockedGroup>;
+  'blocked-uuids': ReadonlyArray<BlockedServiceId>;
   'call-ringtone-notification': boolean;
-  'call-system-notification': boolean;
   lastCallQualitySurveyTime: number;
   lastCallQualityFailureSurveyTime: number;
   cqsTestMode: boolean;
@@ -75,15 +87,13 @@ export type StorageAccessType = {
   'incoming-call-notification': boolean;
   'notification-draw-attention': boolean;
   'notification-setting': NotificationSettingType;
+  'reaction-notification': boolean;
   'read-receipt-setting': boolean;
   'sent-media-quality': SentMediaQualitySettingType;
   audioMessage: boolean;
   attachmentMigration_isComplete: boolean;
   attachmentMigration_lastProcessedIndex: number;
-  blocked: ReadonlyArray<string>;
-  defaultConversationColor: DefaultConversationColorType;
-
-  customColors: CustomColorsItemType;
+  blocked: ReadonlyArray<BlockedNumber>;
   device_name: string;
   deviceCreatedAt: number;
   existingOnboardingStoryMessageIds: ReadonlyArray<string> | undefined;
@@ -155,8 +165,8 @@ export type StorageAccessType = {
   'storage-service-unknown-records': ReadonlyArray<UnknownRecord>;
   'storage-service-pending-deletes': ReadonlyArray<ExtendedStorageID>;
   'preferred-video-input-device': string | undefined;
-  'preferred-audio-input-device': AudioDevice | undefined;
-  'preferred-audio-output-device': AudioDevice | undefined;
+  'preferred-audio-input-device': AudioDevicePref;
+  'preferred-audio-output-device': AudioDevicePref;
   remoteConfig: RemoteConfigType;
   remoteConfigHash: string;
   serverTimeSkew: number;
@@ -178,6 +188,7 @@ export type StorageAccessType = {
   preferredReactionEmoji: ReadonlyArray<Emoji.Variant>;
   emojiSkinToneDefault: Emoji.SkinTone;
   unreadCount: number;
+  unreadCountBadgeType: UnreadCountBadgeType;
   'challenge:conversations': ReadonlyArray<RegisteredChallengeType>;
 
   deviceNameEncrypted: boolean;
@@ -199,6 +210,12 @@ export type StorageAccessType = {
   backupsSubscriberOriginalTransactionId: string;
   displayBadgesOnProfile: boolean;
   keepMutedChatsArchived: boolean;
+  notifyForCallsIfMuted: boolean | undefined;
+  notifyForMentionsIfMuted: boolean | undefined;
+  notifyForRepliesIfMuted: boolean | undefined;
+  notifyWhenContactJoins: boolean | undefined;
+  showUnreadReminders: boolean | undefined;
+  unreadRemindersEnabledAt: number;
   usernameLastIntegrityCheck: number;
   usernameCorrupted: boolean;
   usernameLinkCorrupted: boolean;
@@ -216,6 +233,7 @@ export type StorageAccessType = {
   notificationProfileSyncDisabled: boolean;
   observedCapabilities: {
     attachmentBackfill?: true;
+    replyPrivately?: true;
     usernameChangeSyncMessage?: true;
 
     // Note: Upon capability deprecation - change the value type to `never` and
@@ -226,6 +244,8 @@ export type StorageAccessType = {
   releaseNotesNextFetchTime: number;
   releaseNotesVersionWatermark: string;
   releaseNotesPreviousManifestHash: string;
+  releaseNotesChatBlocked: boolean;
+  releaseNotesChatBlockedAt: number | undefined;
 
   // If present - we are downloading backup
   backupDownloadPath: string;
@@ -233,6 +253,9 @@ export type StorageAccessType = {
   // If present together with backupDownloadPath - we are downloading
   // link-and-sync backup
   backupEphemeralKey: Uint8Array<ArrayBuffer>;
+
+  // Should be present when linked/registered without PNI/E164
+  authCredentialSalt: Uint8Array<ArrayBuffer>;
 
   // If present - we are resuming the download of known transfer archive
   backupTransitArchive: {
@@ -255,11 +278,16 @@ export type StorageAccessType = {
   restoredBackupFirstAppVersion: string;
 
   // When Desktop is standalone, we use these. Otherwise, only used for backup.
-  svrPin: string;
+  svrPin: string | undefined;
+  isSvrPinStored: boolean;
+  pinReminders: boolean | undefined;
+  pinReminderLastCompleted: number | undefined;
+  pinReminderNextInterval: number | undefined;
+  registrationLock: boolean | undefined;
+  allowSealedSenderFromAnyone: boolean;
 
   // Stored solely for persistence during import/export sequence
   optimizeOnDeviceStorage: boolean;
-  pinReminders: boolean | undefined;
   screenLockTimeoutMinutes: number | undefined;
   'auto-download-attachment-primary':
     | undefined
@@ -271,9 +299,11 @@ export type StorageAccessType = {
       };
   androidSpecificSettings: unknown;
   callsUseLessDataSetting: unknown;
-  allowSealedSenderFromAnyone: unknown;
 
   postRegistrationSyncsStatus: 'incomplete' | 'complete';
+  standaloneRegistrationPartialState: PartialRegistrationType | undefined;
+  registrationJobQueueState: RegistrationQueueJobState | undefined; // base64
+  temporaryRegistrationMasterKey: string | undefined;
 
   avatarsHaveBeenMigrated: boolean;
 
@@ -305,11 +335,15 @@ export type StorageAccessType = {
 
   // Used for manually controlling calling settings
   dredDuration: number | undefined;
-  isDirectVp9Enabled: boolean | undefined;
+  enableVp9Encode: boolean | undefined;
+  enableVp9Decode: boolean | undefined;
   directMaxBitrate: number | undefined;
-  isGroupVp9Enabled: boolean | undefined;
   groupMaxBitrate: number | undefined;
+  isGroupSvcEnabled: boolean | undefined;
+  groupSvcMode: string | undefined;
+  groupSvcModeForScreenshare: string | undefined;
   sfuUrl: string | undefined;
+  callStatsIntervalSecs: number | undefined;
 
   // Deprecated
   'challenge:retry-message-ids': never;
@@ -330,6 +364,9 @@ export type StorageAccessType = {
   callQualitySurveyCooldownDisabled: never;
   localDeleteWarningShown: never;
   backupKeyViewed: never;
+  isDirectVp9Enabled: never;
+  isGroupVp9Enabled: never;
+  'call-system-notification': never;
 };
 
 export const STORAGE_KEYS_TO_PRESERVE_AFTER_UNLINK = [
@@ -341,9 +378,6 @@ export const STORAGE_KEYS_TO_PRESERVE_AFTER_UNLINK = [
   'autoConvertEmoji',
   'badge-count-muted-conversations',
   'call-ringtone-notification',
-  'call-system-notification',
-  'customColors',
-  'defaultConversationColor',
   'existingOnboardingStoryMessageIds',
   'hasCompletedSafetyNumberOnboarding',
   'hasCompletedUsernameLinkOnboarding',
@@ -358,11 +392,13 @@ export const STORAGE_KEYS_TO_PRESERVE_AFTER_UNLINK = [
   'preferred-video-input-device',
   'preferredLeftPaneWidth',
   'preferredReactionEmoji',
+  'reaction-notification',
   'sent-media-quality',
   'showStickerPickerHint',
   'showStickersIntroduction',
   'emojiSkinToneDefault',
   'textFormatting',
+  'unreadCountBadgeType',
   'zoomFactor',
 
   // Bookkeeping keys
@@ -396,6 +432,11 @@ export const STORAGE_KEYS_TO_PRESERVE_AFTER_UNLINK = [
   'universalExpireTimer',
   'displayBadgesOnProfile',
   'keepMutedChatsArchived',
+  'notifyForCallsIfMuted',
+  'notifyForMentionsIfMuted',
+  'notifyForRepliesIfMuted',
+  'notifyWhenContactJoins',
+  'showUnreadReminders',
   'hasSetMyStoriesPrivacy',
   'hasViewedOnboardingStory',
   'hasKeyTransparencyDisabled',
@@ -426,6 +467,8 @@ export const STORAGE_KEYS_TO_PRESERVE_WHEN_PRIMARY = [
   'blocked-uuids',
   'read-receipt-setting',
   'blocked',
+  'releaseNotesChatBlocked',
+  'releaseNotesChatBlockedAt',
   'device_name',
   'seenPinMessageDisappearingMessagesWarningCount',
   'usernameLastIntegrityCheck',
@@ -438,9 +481,15 @@ export const STORAGE_KEYS_TO_PRESERVE_WHEN_PRIMARY = [
   'sendEditWarningShown',
   'formattingWarningShown',
   'localDeleteWarningShown',
+  'masterKey',
+  'linkPreviews',
+  'typingIndicators',
+  'manifestRecordIkm',
+  'unidentifiedDeliveryIndicators',
 ] as const satisfies ReadonlyArray<keyof StorageAccessType>;
 
 const STORAGE_KEYS_TO_REMOVE_AFTER_UNLINK = [
+  'unreadRemindersEnabledAt',
   'lastCallQualitySurveyTime',
   'lastCallQualityFailureSurveyTime',
   'cqsTestMode',
@@ -451,7 +500,6 @@ const STORAGE_KEYS_TO_REMOVE_AFTER_UNLINK = [
   'lastAttemptedToRefreshProfilesAt',
   'lastResortKeyUpdateTime',
   'lastResortKeyUpdateTimePNI',
-  'masterKey',
   'accountEntropyPoolLastRequestTime',
   'maxPreKeyId',
   'maxPreKeyIdPNI',
@@ -460,6 +508,7 @@ const STORAGE_KEYS_TO_REMOVE_AFTER_UNLINK = [
   'password',
   'regionCode',
   'registrationIdMap',
+  'registrationLock',
   'remoteBuildExpiration',
   'sessionResets',
   'signedKeyId',
@@ -470,15 +519,12 @@ const STORAGE_KEYS_TO_REMOVE_AFTER_UNLINK = [
   'synced_at',
   'userAgent',
   'useRingrtcAdm',
-  'linkPreviews',
   'retryPlaceholders',
   'donationPermits',
   'donationWorkflow',
   'chromiumRegistrationDone',
-  'typingIndicators',
   'storageFetchComplete',
   'manifestVersion',
-  'manifestRecordIkm',
   'storageCredentials',
   'storage-service-error-records',
   'storage-service-unknown-records',
@@ -486,7 +532,6 @@ const STORAGE_KEYS_TO_REMOVE_AFTER_UNLINK = [
   'remoteConfig',
   'remoteConfigHash',
   'serverTimeSkew',
-  'unidentifiedDeliveryIndicators',
   'groupCredentials',
   'callLinkAuthCredentials',
   'backupCombinedCredentials',
@@ -521,12 +566,16 @@ const STORAGE_KEYS_TO_REMOVE_AFTER_UNLINK = [
   'releaseNotesPreviousManifestHash',
   'backupDownloadPath',
   'backupEphemeralKey',
+  'authCredentialSalt',
   'backupTransitArchive',
   'backupTier',
   'cloudBackupStatus',
   'backupSubscriptionStatus',
   'isRestoredFromBackup',
   'postRegistrationSyncsStatus',
+  'standaloneRegistrationPartialState',
+  'registrationJobQueueState',
+  'temporaryRegistrationMasterKey',
   'avatarsHaveBeenMigrated',
   'lastDistinguishedTreeHead',
   'keyTransparencySelfHealth',
@@ -547,13 +596,23 @@ const STORAGE_KEYS_TO_REMOVE_AFTER_UNLINK = [
   'callQualitySurveyCooldownDisabled',
   'dredDuration',
   'directMaxBitrate',
-  'isDirectVp9Enabled',
+  'enableVp9Encode',
+  'enableVp9Decode',
+  'callStatsIntervalSecs',
   'groupMaxBitrate',
+  'isGroupSvcEnabled',
+  'groupSvcMode',
+  'groupSvcModeForScreenshare',
+  'isDirectVp9Enabled',
   'isGroupVp9Enabled',
   'sfuUrl',
   'svrPin',
+  'isSvrPinStored',
+  'pinReminderLastCompleted',
+  'pinReminderNextInterval',
   'backupKeyViewed',
   'payments',
+  'call-system-notification',
 ] as const satisfies ReadonlyArray<keyof StorageAccessType>;
 
 // Ensure every storage key is explicitly marked to be preserved or removed on unlink.
@@ -594,3 +653,17 @@ export type AssertStorageUnlinkKeysAreExhaustive = AssertTrue<
     keyof StorageAccessType
   >
 >;
+
+export const STORAGE_KEY_DEFAULTS = {
+  'audio-notification': false,
+  'badge-count-muted-conversations': false,
+  'notification-draw-attention': false,
+  'notification-setting': 'message',
+  'reaction-notification': true,
+  audioMessage: false,
+  notifyForCallsIfMuted: undefined,
+  notifyForMentionsIfMuted: undefined,
+  notifyForRepliesIfMuted: undefined,
+  showUnreadReminders: undefined,
+  unreadCountBadgeType: 'unread-messages',
+} as const satisfies Partial<StorageAccessType>;

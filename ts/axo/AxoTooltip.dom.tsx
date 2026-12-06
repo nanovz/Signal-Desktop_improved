@@ -1,11 +1,19 @@
 // Copyright 2026 Signal Messenger, LLC
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { FC, ReactNode } from 'react';
+import type {
+  FC,
+  FocusEvent,
+  MouseEvent,
+  PointerEvent,
+  ReactNode,
+} from 'react';
 import {
   createContext,
   memo,
+  useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
 } from 'react';
@@ -13,12 +21,13 @@ import { Tooltip, Direction } from 'radix-ui';
 import { computeAccessibleName } from 'dom-accessibility-api';
 import { tw } from './tw.dom.tsx';
 import { assert } from './_internal/assert.std.tsx';
+import { isInBrowsingContext } from './_internal/browsingContext.dom.tsx';
 import {
   getElementAriaRole,
   isAriaWidgetRole,
 } from './_internal/ariaRoles.dom.tsx';
-import { isTestOrMockEnvironment } from '../environment.std.ts';
-import { AxoTheme } from './AxoTheme.dom.tsx';
+import { useAxoEnv } from './_internal/AxoEnv.dom.tsx';
+import { AxoBaseLayer } from './_internal/AxoBaseLayer.dom.tsx';
 import { variants } from './_internal/variants.dom.tsx';
 
 const { useDirection } = Direction;
@@ -247,6 +256,8 @@ export namespace AxoTooltip {
     experimentalTimestampFormat?: ExperimentalTimestampFormat;
     /** An supplementary keyboard shortcut to display after the label for the button that the tooltip wraps. */
     keyboardShortcut?: string | null;
+    /** Forces the tooltip to stay open when the trigger is clicked. */
+    keepOpenOnActivation?: boolean;
   }>;
 
   export type RootProps = RootConfigProps &
@@ -285,14 +296,21 @@ export namespace AxoTooltip {
    */
   export const Root: FC<RootProps> = memo(props => {
     const {
+      disabled,
       delay,
       side = 'top',
       align = 'center',
-      keyboardShortcut,
+      label,
       experimentalTimestamp,
+      keyboardShortcut,
+      keepOpenOnActivation,
+      tooltipRepeatsTriggerAccessibleName,
+      children,
+      __FORCE_OPEN,
     } = props;
     const direction = useDirection();
     const collisionBoundary = useContext(CollisionBoundaryContext);
+    const env = useAxoEnv();
     const triggerRef = useRef<HTMLButtonElement>(null);
 
     const physicalDirection = useMemo((): PhysicalDirection => {
@@ -325,16 +343,75 @@ export namespace AxoTooltip {
       return keyboardShortcut != null || formattedTimestamp != null;
     }, [keyboardShortcut, formattedTimestamp]);
 
+    if (tooltipRepeatsTriggerAccessibleName) {
+      assert(
+        !hasAccessory,
+        'tooltipRepeatsTriggerAccessibleName cannot be used with an accessory'
+      );
+    }
+
+    const triggerDescriptionProps = useMemo(() => {
+      if (tooltipRepeatsTriggerAccessibleName) {
+        // Overrides Radix's `aria-describedby`
+        return { 'aria-describedby': undefined };
+      }
+      return null;
+    }, [tooltipRepeatsTriggerAccessibleName]);
+
+    const handlePointerDown = useCallback(
+      (event: PointerEvent) => {
+        if (keepOpenOnActivation) {
+          event.preventDefault();
+        }
+      },
+      [keepOpenOnActivation]
+    );
+
+    const handleClick = useCallback(
+      (event: MouseEvent) => {
+        if (keepOpenOnActivation) {
+          event.preventDefault();
+        }
+      },
+      [keepOpenOnActivation]
+    );
+
+    const handlePointerDownOutside = useCallback(
+      (event: Event) => {
+        if (keepOpenOnActivation) {
+          const trigger = assert(triggerRef.current);
+          const target = event.target;
+          assert(target instanceof Node);
+          if (trigger.contains(target)) {
+            event.preventDefault();
+          }
+        }
+      },
+      [keepOpenOnActivation]
+    );
+
+    const handleFocus = useCallback((event: FocusEvent) => {
+      // Only show the tooltip if the focus event was fired by an input device, not `.focus()`
+      // https://developer.mozilla.org/en-US/docs/Web/API/UIEvent/sourceCapabilities
+      // @ts-expect-error not available in type defs
+      if (event.nativeEvent.sourceCapabilities == null) {
+        event.preventDefault();
+      }
+    }, []);
+
     useEffect(() => {
-      if (props.disabled) {
+      if (disabled) {
         return;
       }
 
-      if (isTestOrMockEnvironment()) {
+      if (env === 'test') {
         assert(
           triggerRef.current instanceof HTMLElement,
           `<AxoTooltip.Root> child must forward ref`
         );
+        if (!isInBrowsingContext(triggerRef.current)) {
+          return;
+        }
         assert(
           isAriaWidgetRole(getElementAriaRole(triggerRef.current)),
           `<AxoTooltip.Root> child must have a widget role like 'button'`
@@ -345,12 +422,12 @@ export namespace AxoTooltip {
           `<AxoTooltip.Root> child must have an accessible name`
         );
 
-        if (props.tooltipRepeatsTriggerAccessibleName) {
+        if (tooltipRepeatsTriggerAccessibleName) {
           return;
         }
 
         assert(
-          triggerName !== props.label,
+          triggerName !== label,
           `<AxoTooltip.Root> label must not repeat child trigger's accessible name. ` +
             'Use the tooltipRepeatsTriggerAccessibleName prop if you would ' +
             'like to make the tooltip presentational only.'
@@ -358,20 +435,27 @@ export namespace AxoTooltip {
       }
     });
 
-    if (props.disabled) {
-      return <>{props.children}</>;
+    if (disabled) {
+      return <>{children}</>;
     }
 
     return (
       <Tooltip.Root
         delayDuration={delayDuration}
-        {...(props.__FORCE_OPEN === true ? { open: true } : undefined)}
+        {...(__FORCE_OPEN === true ? { open: true } : undefined)}
       >
-        <Tooltip.Trigger asChild ref={triggerRef}>
-          {props.children}
+        <Tooltip.Trigger
+          asChild
+          ref={triggerRef}
+          onPointerDown={handlePointerDown}
+          onClick={handleClick}
+          onFocus={handleFocus}
+          {...triggerDescriptionProps}
+        >
+          {children}
         </Tooltip.Trigger>
         <Tooltip.Portal>
-          <AxoTheme.Inherit>
+          <AxoBaseLayer>
             <Tooltip.Content
               side={physicalDirection}
               align={Aligns.get(align)}
@@ -380,17 +464,21 @@ export namespace AxoTooltip {
               collisionBoundary={collisionBoundary.elements}
               collisionPadding={collisionBoundary.padding}
               hideWhenDetached
+              // Also hides the visually hidden `role="tooltip"`
+              aria-hidden={
+                tooltipRepeatsTriggerAccessibleName ? true : undefined
+              }
               className={tw(
                 'group flex items-baseline justify-center gap-2 overflow-hidden',
-                'rounded-[14px] px-2.5 py-1.5 type-body-small',
-                'legacy-z-index-above-popup',
-                'bg-material-dim-primary text-primary-oncolor backdrop-blur-thin',
-                'shadow-elevation-3 shadow-no-outline',
+                'px-2.5 py-1.5 type-body-small',
+                'legacy-z-index-tooltip',
+                'text-primary-oncolor',
                 'min-w-12',
                 hasAccessory ? 'max-w-[228px]' : 'max-w-[192px]',
-                'forced-color-adjust-none',
-                'forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]'
+                'forced-colors:bg-transparent',
+                'forced-colors:text-[HighlightText]'
               )}
+              onPointerDownOutside={handlePointerDownOutside}
             >
               {hasArrow && (
                 <Tooltip.Arrow
@@ -401,7 +489,7 @@ export namespace AxoTooltip {
                   <svg
                     role="none"
                     className={tw(
-                      'fill-(--axo-color-material-dim-primary) backdrop-blur-thin',
+                      'fill-(--axo-color-material-dim-primary)',
                       'forced-colors:fill-[Highlight]'
                     )}
                     xmlns="http://www.w3.org/2000/svg"
@@ -413,19 +501,29 @@ export namespace AxoTooltip {
                   </svg>
                 </Tooltip.Arrow>
               )}
-              <span
-                aria-hidden={props.tooltipRepeatsTriggerAccessibleName}
+              <div
                 className={tw(
-                  'line-clamp-4 max-h-full text-balance text-ellipsis hyphens-auto'
+                  '-z-10',
+                  'absolute inset-0',
+                  'bg-material-dim-primary',
+                  'backdrop-blur-thin',
+                  'rounded-[14px]',
+                  'shadow-elevation-3 shadow-no-outline',
+                  'forced-colors:bg-[Highlight]'
                 )}
-              >
-                {props.label}
-              </span>
+              />
+              <Label
+                tooltipRepeatsTriggerAccessibleName={
+                  tooltipRepeatsTriggerAccessibleName
+                }
+                label={label}
+              />
               {keyboardShortcut != null && (
                 <span
                   className={tw(
                     'type-body-small text-secondary-oncolor',
-                    'forced-colors:text-inherit forced-colors:italic'
+                    'forced-colors:text-inherit forced-colors:italic',
+                    'forced-color-adjust-none'
                   )}
                 >
                   {keyboardShortcut}
@@ -435,18 +533,63 @@ export namespace AxoTooltip {
                 <span
                   className={tw(
                     'type-caption whitespace-nowrap text-secondary-oncolor',
-                    'forced-colors:text-inherit forced-colors:italic'
+                    'forced-colors:text-inherit forced-colors:italic',
+                    'forced-color-adjust-none'
                   )}
                 >
                   {formattedTimestamp}
                 </span>
               )}
             </Tooltip.Content>
-          </AxoTheme.Inherit>
+          </AxoBaseLayer>
         </Tooltip.Portal>
       </Tooltip.Root>
     );
   });
 
   Root.displayName = 'AxoTooltip.Root';
+
+  /** @internal */
+  type LabelProps = Readonly<{
+    tooltipRepeatsTriggerAccessibleName?: boolean;
+    label: ReactNode;
+  }>;
+
+  /** @internal */
+  const Label: FC<LabelProps> = memo(props => {
+    const containerRef = useRef<HTMLSpanElement>(null);
+    const contentRef = useRef<HTMLSpanElement>(null);
+
+    useLayoutEffect(() => {
+      const container = assert(containerRef.current);
+      const content = assert(contentRef.current);
+
+      const rect = content.getBoundingClientRect();
+      container.style.setProperty('width', `${rect.width}px`);
+
+      return () => {
+        container.style.removeProperty('width');
+      };
+    }, [
+      // fire every time the label changes
+      props.label,
+    ]);
+
+    return (
+      <span
+        ref={containerRef}
+        aria-hidden={props.tooltipRepeatsTriggerAccessibleName}
+        className={tw(
+          'relative',
+          'line-clamp-4 max-h-full text-balance text-ellipsis hyphens-auto',
+          'forced-colors:text-inherit',
+          'forced-color-adjust-none'
+        )}
+      >
+        <span ref={contentRef}>{props.label}</span>
+      </span>
+    );
+  });
+
+  Label.displayName = 'AxoTooltip.Label';
 }

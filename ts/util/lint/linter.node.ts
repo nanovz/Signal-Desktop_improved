@@ -3,9 +3,8 @@
 
 import * as fs from 'node:fs';
 import { join, relative } from 'node:path';
-import normalizePath from 'normalize-path';
 import pMap from 'p-map';
-import FastGlob from 'fast-glob';
+import { glob } from 'tinyglobby';
 
 import type { ExceptionType, RuleType } from './types.std.ts';
 import { REASONS } from './types.std.ts';
@@ -22,7 +21,7 @@ const rulesPath = join(__dirname, 'rules.json');
 const exceptionsPath = join(__dirname, 'exceptions.json');
 const basePath = join(__dirname, '../../..');
 
-const searchPattern = normalizePath(join(basePath, '**/*.{js,mjs,ts,tsx}'));
+const searchPattern = '**/*.{js,mjs,ts,tsx}';
 
 const THIRD_PARTY_PATHS = ['node_modules/', 'js/', 'components/'];
 
@@ -102,7 +101,6 @@ const excludedFilesRegexp = RegExp(
     '^node_modules/react-dom/.+',
     '^node_modules/react-icon-base/.+',
     '^node_modules/react-input-autosize/.+',
-    '^node_modules/react-popper/.+',
     '^node_modules/react-redux/.+',
     '^node_modules/react-router/.+',
     '^node_modules/react-select/.+',
@@ -126,8 +124,10 @@ const excludedFilesRegexp = RegExp(
     '^node_modules/@eslint/.+',
     '^node_modules/@signalapp/mock-server/.+',
     '^node_modules/@signalapp/mute-state-change/node_modules/prettier/.+',
+    '^node_modules/@signalapp/clonefile/node_modules/prettier/.+',
     '^node_modules/@svgr/.+',
     '^node_modules/@types/.+',
+    '^node_modules/@vitest/.+',
     '^node_modules/@webassemblyjs/.+',
     '^node_modules/@electron/.+',
     '^node_modules/ajv/.+',
@@ -139,6 +139,7 @@ const excludedFilesRegexp = RegExp(
     '^node_modules/app-builder-lib/.+',
     '^node_modules/asn1\\.js/.+',
     '^node_modules/autoprefixer/.+',
+    '^node_modules/axe-core/.+',
     '^node_modules/babel.+',
     '^node_modules/bluebird/.+',
     '^node_modules/body-parser/.+',
@@ -183,7 +184,6 @@ const excludedFilesRegexp = RegExp(
     '^node_modules/@typescript-eslint.+',
     '^node_modules/esprima/.+',
     '^node_modules/express/.+',
-    '^node_modules/fast-glob/.+',
     '^node_modules/file-entry-cache/.+',
     '^node_modules/file-system-cache/.+', // Currently only used in storybook
     '^node_modules/finalhandler/.+',
@@ -235,8 +235,6 @@ const excludedFilesRegexp = RegExp(
     '^node_modules/prop-types/.+',
     '^node_modules/ramda/.+',
     '^node_modules/rambda/.+',
-    '^node_modules/react-devtools/.+',
-    '^node_modules/react-devtools-core/.+',
     '^node_modules/react-dev-utils/.+',
     '^node_modules/react-docgen/.+',
     '^node_modules/react-error-overlay/.+',
@@ -276,6 +274,8 @@ const excludedFilesRegexp = RegExp(
     '^node_modules/url-loader/.+',
     '^node_modules/use/.+',
     '^node_modules/vary/.+',
+    '^node_modules/vite/.+',
+    '^node_modules/vitest-browser-react/.+',
     '^node_modules/vm-browserify/.+',
     '^node_modules/webdriverio/.+',
     '^node_modules/webpack/.+',
@@ -383,7 +383,7 @@ async function main(argv: ReadonlyArray<string>): Promise<void> {
   let scannedCount = 0;
 
   await pMap(
-    await FastGlob(searchPattern, { onlyFiles: true }),
+    await glob(searchPattern, { cwd: basePath, absolute: true }),
     async (file: string) => {
       const relativePath = relative(basePath, file).replace(/\\/g, '/');
 

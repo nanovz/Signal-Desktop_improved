@@ -4,6 +4,7 @@ import type { FC, Ref, ReactNode } from 'react';
 import { memo, useCallback } from 'react';
 import { ToggleGroup } from 'radix-ui';
 import { ExperimentalAxoBaseSegmentedControl } from './_internal/AxoBaseSegmentedControl.dom.tsx';
+import { forwardExtraPropsForRadix } from './_internal/props.dom.tsx';
 
 /**
  * A row of mutually-exclusive buttons, used for tab-style navigation or
@@ -51,6 +52,15 @@ export namespace ExperimentalAxoSegmentedControl {
 
   export type RootProps = Readonly<{
     /**
+     * Accessible label for the group of items, required unless `labelledby`
+     * is provided.
+     */
+    label?: string;
+    /**
+     * ID of an element that labels the group of items.
+     */
+    labelledby?: string;
+    /**
      * Width of the entire control.
      */
     width: RootWidth;
@@ -83,6 +93,7 @@ export namespace ExperimentalAxoSegmentedControl {
    * @example Tab-style navigation
    * ```tsx
    * <AxoSegmentedControl.Root
+   *   label="Media type"
    *   variant="no-track"
    *   width="full"
    *   itemWidth="equal"
@@ -111,11 +122,13 @@ export namespace ExperimentalAxoSegmentedControl {
     return (
       <ToggleGroup.Root
         type="single"
-        value={props.value ?? undefined}
+        value={props.value ?? ''}
         onValueChange={handleValueChange}
         orientation="horizontal"
         loop
         rovingFocus
+        aria-label={props.label}
+        aria-labelledby={props.labelledby}
         asChild
       >
         <ExperimentalAxoBaseSegmentedControl.Root
@@ -158,7 +171,12 @@ export namespace ExperimentalAxoSegmentedControl {
   export const Item: FC<ItemProps> = memo(props => {
     const { ref, value, children, ...rest } = props;
     return (
-      <ToggleGroup.Item asChild ref={ref} value={value} {...rest}>
+      <ToggleGroup.Item
+        asChild
+        ref={ref}
+        value={value}
+        {...forwardExtraPropsForRadix(rest)}
+      >
         <ExperimentalAxoBaseSegmentedControl.Item value={value}>
           {children}
         </ExperimentalAxoBaseSegmentedControl.Item>

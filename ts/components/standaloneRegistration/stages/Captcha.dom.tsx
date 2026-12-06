@@ -9,8 +9,8 @@ import { missingCaseError } from '../../../util/missingCaseError.std.ts';
 import { SECOND } from '../../../util/durations/constants.std.ts';
 import { tw } from '../../../axo/tw.dom.tsx';
 import { AxoSymbol } from '../../../axo/AxoSymbol.dom.tsx';
-import { AxoConfirmDialog } from '../../../axo/AxoConfirmDialog.dom.tsx';
-import { AxoAlertDialog } from '../../../axo/AxoAlertDialog.dom.tsx';
+import { AxoConfirmDialog } from '../../../axo/dialogs/AxoConfirmDialog.dom.tsx';
+import { AxoAlertDialog } from '../../../axo/dialogs/AxoAlertDialog.dom.tsx';
 import { AxoButton } from '../../../axo/AxoButton.dom.tsx';
 import {
   Buttons,
@@ -94,7 +94,9 @@ export function CaptchaScreen({
   }, [status, setShowOpenBrowserButton]);
 
   const previousWorkflow = useRef<CaptchaStage | undefined>(undefined);
+  // oxlint-disable-next-line react/refs
   if (workflow !== previousWorkflow.current) {
+    // oxlint-disable-next-line react/refs
     previousWorkflow.current = workflow;
 
     if (status.type === 'failed') {
@@ -205,7 +207,7 @@ function NeedAnotherDialog({
       )}
     >
       <AxoConfirmDialog.Action
-        variant="strong-secondary"
+        variant="subtle-secondary"
         onClick={() => setOpen(false)}
       >
         {i18n('icu:StandaloneRegistration--Captcha--NeedAnother--cancel')}
@@ -308,7 +310,7 @@ function ErrorDialog({
       )}
     >
       <AxoConfirmDialog.Action
-        variant="strong-secondary"
+        variant="subtle-secondary"
         onClick={() => setOpen(false)}
       >
         {i18n('icu:StandaloneRegistration--Captcha--Error--cancel')}

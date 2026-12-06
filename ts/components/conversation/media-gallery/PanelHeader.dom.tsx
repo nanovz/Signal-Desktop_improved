@@ -5,8 +5,8 @@ import { useCallback, type JSX } from 'react';
 
 import { tw } from '../../../axo/tw.dom.tsx';
 import { ExperimentalAxoSegmentedControl } from '../../../axo/AxoSegmentedControl.dom.tsx';
-import { AxoSelect } from '../../../axo/AxoSelect.dom.tsx';
-import { AxoDropdownMenu } from '../../../axo/AxoDropdownMenu.dom.tsx';
+import { AxoSelect } from '../../../axo/menus/AxoSelect.dom.tsx';
+import { AxoDropdownMenu } from '../../../axo/menus/AxoDropdownMenu.dom.tsx';
 import { AxoIconButton } from '../../../axo/AxoIconButton.dom.tsx';
 import type { LocalizerType } from '../../../types/Util.std.ts';
 import type {
@@ -128,7 +128,7 @@ export function PanelHeader({
               isNonDefaultSorting ? 'strong-primary' : 'implied-secondary'
             }
             size="md"
-            symbol="sort-vertical"
+            symbol="arrow-up-down"
             label={i18n('icu:MediaGallery__sort')}
           />
         </AxoDropdownMenu.Trigger>
